@@ -14,9 +14,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/NickSpaghetti/open-crank-mcp/internal/block"
 	"github.com/NickSpaghetti/open-crank-mcp/internal/harness"
 	"github.com/NickSpaghetti/open-crank-mcp/internal/sdk"
-	crankSetup "github.com/NickSpaghetti/open-crank-mcp/internal/setup"
 	"github.com/NickSpaghetti/open-crank-mcp/internal/tools"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -34,12 +34,15 @@ func connect(t *testing.T) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "open-crank-mcp"}, nil)
-	tools.RegisterAll(server, tools.NewServer(
-		sdk.Paths{Root: "/fake/sdk"},
-		fmt.Errorf("no SDK for this test"),
-		fstest.MapFS{},
-	))
+	server := mcp.NewServer(&mcp.Implementation{Name: "open-crank-mcp"}, &mcp.ServerOptions{
+		HasResources: true,
+	})
+	mgr := block.NewManager(block.ManagerOptions{
+		SDK:       sdk.Paths{Root: "/fake/sdk"},
+		SDKErr:    fmt.Errorf("no SDK for this test"),
+		HarnessFS: fstest.MapFS{},
+	})
+	tools.RegisterBlockMCP(server, tools.NewBlockAdapter(&tools.LocalBackend{Mgr: mgr}))
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -161,12 +164,12 @@ func TestNoNullableInputTypeUnions(t *testing.T) {
 // as a JSON Schema `enum`, not only in its description, so validators can enforce it.
 func TestClosedSetsDeclareEnums(t *testing.T) {
 	want := map[string]map[string][]string{
-		"press_button":   {"button": harness.ButtonNames},
-		"hold_button":    {"button": harness.ButtonNames},
-		"release_button": {"button": harness.ButtonNames},
-		"set_crank":      {"crank_dock": harness.DockModes},
-		"setup":          {"language": crankSetup.LanguageNames()},
-		"teardown":       {"language": crankSetup.LanguageNames()},
+		"block_event": {
+			"type":   {block.InboundButton, block.InboundCrank, block.InboundInputReset},
+			"button": harness.ButtonNames,
+			"action": block.ButtonActions,
+			"dock":   harness.DockModes,
+		},
 	}
 
 	byName := map[string]*mcp.Tool{}

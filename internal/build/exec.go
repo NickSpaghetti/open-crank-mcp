@@ -26,18 +26,34 @@ type BuildResult struct {
 	Output      string
 }
 
+// BuildOptions customizes where build artifacts are placed. Zero values preserve
+// the default in-place layout (build/ inside sourceDir, <base>.pdx at root).
+type BuildOptions struct {
+	// BuildDir is the CMake binary directory (for C projects) and the output
+	// directory for the compiled .pdx (for Lua projects).
+	BuildDir string
+	// PdxName overrides the basename (without .pdx) for Lua builds.
+	PdxName string
+}
+
 // Build detects sourceDir's project type and builds it into a .pdx using the
 // caller's resolved SDK, so building and launching agree on one SDK.
 func Build(sourceDir string, paths sdk.Paths) (BuildResult, error) {
+	return BuildWithOptions(sourceDir, paths, BuildOptions{})
+}
+
+// BuildWithOptions detects sourceDir's project type and builds it into a .pdx
+// with optional custom artifact placement.
+func BuildWithOptions(sourceDir string, paths sdk.Paths, opts BuildOptions) (BuildResult, error) {
 	projectType, err := DetectProjectType(sourceDir)
 	if err != nil {
 		return BuildResult{}, err
 	}
 	switch projectType {
 	case ProjectTypeC:
-		return buildC(sourceDir, paths)
+		return buildC(sourceDir, paths, opts)
 	case ProjectTypeLua:
-		return buildLua(sourceDir, paths)
+		return buildLua(sourceDir, paths, opts)
 	default:
 		return BuildResult{}, fmt.Errorf("unknown project type %v", projectType)
 	}
@@ -69,11 +85,18 @@ func cmakeCommand() (string, error) {
 }
 
 // buildC runs the SDK's CMake support, which invokes pdc as a POST_BUILD step.
-func buildC(sourceDir string, paths sdk.Paths) (BuildResult, error) {
+func buildC(sourceDir string, paths sdk.Paths, opts BuildOptions) (BuildResult, error) {
 	// No arm-none-eabi-gcc check: Simulator builds use the host compiler.
 	cmake, err := cmakeCommand()
 	if err != nil {
 		return BuildResult{}, err
+	}
+
+	buildArg := "build"
+	buildDir := filepath.Join(sourceDir, "build")
+	if opts.BuildDir != "" {
+		buildArg = opts.BuildDir
+		buildDir = opts.BuildDir
 	}
 
 	var output bytes.Buffer
@@ -86,14 +109,13 @@ func buildC(sourceDir string, paths sdk.Paths) (BuildResult, error) {
 		return cmd.Run()
 	}
 
-	configure := []string{"-S", ".", "-B", "build"}
+	configure := []string{"-S", ".", "-B", buildArg}
 	if err := runCMake(configure); err != nil {
 		// cmake refuses a cache generated at another absolute path, which happens when
 		// one game is built in the container (/workspace) and natively. Clear it and retry.
 		if !isStaleCMakeCache(output.String()) {
 			return BuildResult{Output: output.String()}, fmt.Errorf("cmake %v: %w", configure, err)
 		}
-		buildDir := filepath.Join(sourceDir, "build")
 		fmt.Fprintf(&output, "\n[open-crank-mcp] cmake cache in %s was generated for a different "+
 			"path, most likely by building this game in the other mode. Removing it and "+
 			"reconfiguring.\n", buildDir)
@@ -105,7 +127,7 @@ func buildC(sourceDir string, paths sdk.Paths) (BuildResult, error) {
 		}
 	}
 
-	if err := runCMake([]string{"--build", "build"}); err != nil {
+	if err := runCMake([]string{"--build", buildArg}); err != nil {
 		return BuildResult{Output: output.String()}, fmt.Errorf("cmake --build: %w", err)
 	}
 
@@ -117,8 +139,19 @@ func buildC(sourceDir string, paths sdk.Paths) (BuildResult, error) {
 }
 
 // buildLua runs pdc directly against sourceDir/Source.
-func buildLua(sourceDir string, paths sdk.Paths) (BuildResult, error) {
-	pdxPath := filepath.Join(sourceDir, filepath.Base(sourceDir)+".pdx")
+func buildLua(sourceDir string, paths sdk.Paths, opts BuildOptions) (BuildResult, error) {
+	name := opts.PdxName
+	if name == "" {
+		name = filepath.Base(sourceDir)
+	}
+	outDir := sourceDir
+	if opts.BuildDir != "" {
+		if err := os.MkdirAll(opts.BuildDir, 0o755); err != nil {
+			return BuildResult{}, fmt.Errorf("creating build dir %s: %w", opts.BuildDir, err)
+		}
+		outDir = opts.BuildDir
+	}
+	pdxPath := filepath.Join(outDir, name+".pdx")
 
 	var output bytes.Buffer
 	cmd := exec.Command(paths.PDC, "-sdkpath", paths.Root, filepath.Join(sourceDir, "Source"), pdxPath)

@@ -13,6 +13,11 @@ type Simulator struct {
 	cmd     *exec.Cmd
 	output  *syncBuffer
 	control *processControl
+
+	waitOnce sync.Once
+	waitErr  error
+	exitCode int
+	done     chan struct{}
 }
 
 // processControl owns platform-specific cleanup for the Simulator process and
@@ -54,16 +59,47 @@ func (p *processControl) release() error {
 	return err
 }
 
-// syncBuffer lets Output() be read while the process is still writing.
+// syncBuffer lets Output() be read while the process is still writing, and
+// optionally notifies a callback for each complete newline-terminated line.
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	pending string
+	onLine  func(string)
+}
+
+func (s *syncBuffer) SetLineHandler(fn func(string)) {
+	s.mu.Lock()
+	s.onLine = fn
+	s.mu.Unlock()
 }
 
 func (s *syncBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.buf.Write(p)
+	n, err := s.buf.Write(p)
+	cb := s.onLine
+	var lines []string
+	if cb != nil && n > 0 {
+		s.pending += string(p[:n])
+		for {
+			idx := bytes.IndexByte([]byte(s.pending), '\n')
+			if idx < 0 {
+				break
+			}
+			line := s.pending[:idx]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			lines = append(lines, line)
+			s.pending = s.pending[idx+1:]
+		}
+	}
+	s.mu.Unlock()
+
+	for _, line := range lines {
+		cb(line)
+	}
+	return n, err
 }
 
 func (s *syncBuffer) String() string {
@@ -115,7 +151,19 @@ func Launch(binPath, pdxPath string, extraArgs ...string) (*Simulator, error) {
 		return nil, fmt.Errorf("setting up simulator process control: %w", err)
 	}
 
-	return &Simulator{cmd: cmd, output: output, control: control}, nil
+	sim := &Simulator{
+		cmd:     cmd,
+		output:  output,
+		control: control,
+		done:    make(chan struct{}),
+	}
+	return sim, nil
+}
+
+// SetLineHandler registers a callback invoked for each complete line written to
+// the Simulator's stdout/stderr.
+func (s *Simulator) SetLineHandler(fn func(string)) {
+	s.output.SetLineHandler(fn)
 }
 
 // Stop hard-kills the Simulator and its descendants; PlaydateSimulator ignores SIGTERM.
@@ -135,16 +183,34 @@ func (s *Simulator) Stop() error {
 	return nil
 }
 
-// Wait blocks until the process exits. Call after Stop() to reap it, or on
-// its own if the process is expected to exit by itself.
+// Wait blocks until the process exits. Safe to call multiple times or from
+// multiple goroutines; only the first call reaps the underlying process.
 func (s *Simulator) Wait() error {
-	err := s.cmd.Wait()
-	if s.control != nil {
-		if releaseErr := s.control.release(); err == nil {
-			err = releaseErr
+	s.waitOnce.Do(func() {
+		err := s.cmd.Wait()
+		if s.cmd.ProcessState != nil {
+			s.exitCode = s.cmd.ProcessState.ExitCode()
 		}
-	}
-	return err
+		if s.control != nil {
+			if releaseErr := s.control.release(); err == nil {
+				err = releaseErr
+			}
+		}
+		s.waitErr = err
+		close(s.done)
+	})
+	return s.waitErr
+}
+
+// Done returns a channel closed once Wait() finishes reaping the process.
+func (s *Simulator) Done() <-chan struct{} {
+	return s.done
+}
+
+// ExitCode returns the process exit code after Wait() completes.
+func (s *Simulator) ExitCode() int {
+	<-s.done
+	return s.exitCode
 }
 
 // Exited reports whether the process has already finished, without blocking.
