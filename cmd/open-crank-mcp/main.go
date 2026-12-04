@@ -127,12 +127,16 @@ func main() {
 	})
 
 	var backend tools.Backend
-	if client, err := daemon.EnsureRunning(""); err == nil {
-		defer client.Close()
-		backend = client
-		tools.BridgeDaemonEvents(ctx, server, client)
-	} else {
-		fmt.Fprintf(os.Stderr, "open-crank-mcp: daemon unavailable (%v), falling back to in-process block manager\n", err)
+	if os.Getenv("OPEN_CRANK_NO_DAEMON") == "" {
+		if client, err := daemon.EnsureRunning(""); err == nil {
+			defer client.Close()
+			backend = client
+			tools.BridgeDaemonEvents(ctx, server, client)
+		} else {
+			fmt.Fprintf(os.Stderr, "open-crank-mcp: daemon unavailable (%v), falling back to in-process block manager\n", err)
+		}
+	}
+	if backend == nil {
 		paths, sdkErr := sdk.Resolve(sdk.OSEnv())
 		if sdkErr != nil {
 			fmt.Fprintf(os.Stderr, "open-crank-mcp: %v\n", sdkErr)

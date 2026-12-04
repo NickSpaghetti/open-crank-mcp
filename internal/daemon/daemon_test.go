@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,8 +12,19 @@ import (
 	"github.com/NickSpaghetti/open-crank-mcp/internal/block"
 )
 
+// shortSocketPath keeps Unix socket paths well below macOS's 104-byte sun_path limit.
+func shortSocketPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ocm-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "s.sock")
+}
+
 func TestDaemonServerAndClientRoundTrip(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "server.sock")
+	sock := shortSocketPath(t)
 	mgr := block.NewManager(block.ManagerOptions{})
 
 	srv, err := NewServer(ServerOptions{
@@ -147,7 +159,7 @@ func TestMapErrorAndSocketPath(t *testing.T) {
 }
 
 func TestDaemonDispatchAllEndpoints(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "dispatch.sock")
+	sock := shortSocketPath(t)
 	t.Setenv("OPEN_CRANK_CACHE_DIR", t.TempDir())
 
 	mgr := block.NewManager(block.ManagerOptions{

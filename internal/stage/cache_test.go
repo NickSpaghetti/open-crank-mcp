@@ -3,6 +3,7 @@ package stage
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -89,15 +90,17 @@ func TestDefaultCacheDirEnvOverride(t *testing.T) {
 
 func TestDefaultCacheDirXDGAndFallback(t *testing.T) {
 	t.Setenv(EnvVarCacheDir, "")
-	xdg := filepath.Join(t.TempDir(), "xdg")
-	t.Setenv("XDG_CACHE_HOME", xdg)
+	if runtime.GOOS != "windows" {
+		xdg := filepath.Join(t.TempDir(), "xdg")
+		t.Setenv("XDG_CACHE_HOME", xdg)
 
-	got, err := DefaultCacheDir()
-	if err != nil {
-		t.Fatalf("DefaultCacheDir(XDG): %v", err)
-	}
-	if got != filepath.Join(xdg, "open-crank") {
-		t.Errorf("DefaultCacheDir(XDG) = %q, want %q", got, filepath.Join(xdg, "open-crank"))
+		got, err := DefaultCacheDir()
+		if err != nil {
+			t.Fatalf("DefaultCacheDir(XDG): %v", err)
+		}
+		if got != filepath.Join(xdg, "open-crank") {
+			t.Errorf("DefaultCacheDir(XDG) = %q, want %q", got, filepath.Join(xdg, "open-crank"))
+		}
 	}
 
 	t.Setenv("XDG_CACHE_HOME", "")

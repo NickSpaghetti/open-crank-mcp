@@ -3,6 +3,7 @@ package stage_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,9 @@ func TestStageManualStepsRewrittenAndNilHarnessErrors(t *testing.T) {
 }
 
 func TestStageBuildWithFakePDC(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh-backed fake pdc fixture runs on Unix only")
+	}
 	fakePDC := filepath.Join(t.TempDir(), "pdc")
 	script := "#!/bin/sh\necho \"$3:1: warning: test\" >&2\nmkdir -p \"$4\"\n"
 	if err := os.WriteFile(fakePDC, []byte(script), 0o755); err != nil {
