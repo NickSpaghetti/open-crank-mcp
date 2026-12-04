@@ -86,3 +86,30 @@ ENV DISPLAY=:99
 # No audio device in the container, and the Simulator's SDL2 won't start without a driver.
 ENV SDL_AUDIODRIVER=dummy
 CMD ["bash"]
+
+# Local development / A/B benchmarking stage only. Adds Agent Beacon and
+# OpenCode on top of `simulator` so isolated agent runs can be traced to JSONL
+# with full MCP tool calls and token costs via `beacon ci exec`. Never built by
+# docker-compose.yml (which explicitly targets `simulator`); use
+# docker-compose.eval.yml.
+FROM simulator AS eval
+
+ARG BEACON_VERSION=1.3.68
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    jq \
+    unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-interactive Beacon CLI install (local JSONL only, no cloud forwarding).
+RUN curl -fsSL "https://github.com/Asymptote-Labs/agent-beacon/releases/download/v${BEACON_VERSION}/beacon_${BEACON_VERSION}_linux_amd64.tar.gz" \
+    -o /tmp/beacon.tar.gz \
+    && tar -xzf /tmp/beacon.tar.gz -C /usr/local/bin \
+    && rm /tmp/beacon.tar.gz
+
+# OpenCode CLI for running isolated A/B agent evaluations inside the container.
+RUN curl -fsSL https://opencode.ai/install | bash
+ENV PATH="/root/.opencode/bin:${PATH}"
+
+ENV BEACON_DASHBOARD=disabled
+CMD ["bash"]

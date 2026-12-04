@@ -1,0 +1,41 @@
+# Local development & A/B benchmarking stack only.
+#
+# Runs OpenCode wrapped with Agent Beacon (`beacon ci exec`) inside the
+# Playdate Simulator container so every A/B run (e.g. old 19-tool API vs new
+# block API) produces an isolated JSONL trace with prompts, MCP tool calls,
+# errors, and token costs under ./.eval-traces/.
+#
+# Usage:
+#   docker compose -f docker-compose.eval.yml build
+#   docker compose -f docker-compose.eval.yml run --rm eval
+#
+# Inside the container:
+#   beacon ci exec --log-path /traces/new-api.jsonl -- \
+#     opencode run "Build and playtest the game in /tmp/work ..."
+services:
+  eval:
+    platform: linux/amd64
+    build:
+      context: .
+      target: eval
+      args:
+        PLAYDATE_SDK_VERSION: ${PLAYDATE_SDK_VERSION:-3.1.2}
+        BEACON_VERSION: ${BEACON_VERSION:-1.3.68}
+    environment:
+      - DISPLAY=:99
+      - SDL_AUDIODRIVER=dummy
+      - RUNNER_TEMP=/traces
+      - BEACON_DASHBOARD=disabled
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - COPILOT_GITHUB_TOKEN=${COPILOT_GITHUB_TOKEN:-}
+    volumes:
+      # Beacon JSONL traces land here on the host for side-by-side analysis.
+      - ./.eval-traces:/traces
+      # Optional read-only mount of local Playdate games to copy into /tmp/work per run.
+      - ${EVAL_FIXTURES_DIR:-./tests}:/fixtures:ro
+    command: ["bash", "-c", "Xvfb :99 -screen 0 1280x800x24 & sleep 1 && exec bash"]
+    stdin_open: true
+    tty: true
