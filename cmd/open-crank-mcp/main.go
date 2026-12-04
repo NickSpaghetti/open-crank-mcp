@@ -53,13 +53,11 @@ func main() {
 		"with -daemon, inbound block.event delivery mode: ack or queued")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage:\n")
-		fmt.Fprintf(os.Stderr, "  open-crank-mcp [flags]                    Run as MCP server (stdio by default, auto-starts daemon)\n")
-		fmt.Fprintf(os.Stderr, "  open-crank-mcp api list                   List all server methods, block methods, and events\n")
-		fmt.Fprintf(os.Stderr, "  open-crank-mcp api describe <name>        Print JSON Schema for a method or event\n")
-		fmt.Fprintf(os.Stderr, "  open-crank-mcp api call <method> [json]   Invoke a method on the daemon\n")
-		fmt.Fprintf(os.Stderr, "  open-crank-mcp events [--json] [-b id]    Stream live seq-ordered server and block events\n")
-		fmt.Fprintf(os.Stderr, "  open-crank-mcp cache <list|clean [--all]> Inspect or prune staged build cache\n\n")
-		fmt.Fprintf(os.Stderr, "Flags:\n")
+		fmt.Fprintf(os.Stderr, "  open-crank-mcp %-26s %s\n", "[flags]", "Run as MCP server (stdio by default, auto-starts daemon)")
+		for _, c := range topCommands {
+			fmt.Fprintf(os.Stderr, "  open-crank-mcp %-26s %s\n", c.usage, c.summary)
+		}
+		fmt.Fprintf(os.Stderr, "\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

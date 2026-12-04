@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -16,6 +19,78 @@ import (
 	"github.com/NickSpaghetti/open-crank-mcp/internal/sdk"
 	"github.com/NickSpaghetti/open-crank-mcp/internal/stage"
 )
+
+type cliCommand struct {
+	name    string
+	usage   string
+	summary string
+	run     func(args []string) error
+}
+
+var (
+	topCommands   []cliCommand
+	apiCommands   []cliCommand
+	cacheCommands []cliCommand
+)
+
+func init() {
+	apiCommands = []cliCommand{
+		{
+			name:    "list",
+			usage:   "list",
+			summary: "List all server methods, block methods, and events",
+			run:     runAPIList,
+		},
+		{
+			name:    "describe",
+			usage:   "describe <method-or-event>",
+			summary: "Print JSON Schema for a method or event",
+			run:     runAPIDescribe,
+		},
+		{
+			name:    "call",
+			usage:   "call <method> [json-params]",
+			summary: "Invoke a method on the daemon",
+			run:     runAPICall,
+		},
+	}
+
+	cacheCommands = []cliCommand{
+		{
+			name:    "list",
+			usage:   "list",
+			summary: "List staged build cache entries",
+			run:     runCacheList,
+		},
+		{
+			name:    "clean",
+			usage:   "clean [--all]",
+			summary: "Prune staged cache entries older than 7 days (or all with --all)",
+			run:     runCacheClean,
+		},
+	}
+
+	topCommands = []cliCommand{
+		{
+			name:    "api",
+			usage:   "api <list|describe|call> ...",
+			summary: "Discover and invoke daemon methods",
+			run:     func(args []string) error { return dispatchSubcommands("open-crank-mcp api", apiCommands, args) },
+		},
+		{
+			name:    "events",
+			usage:   "events [--json] [-b id]",
+			summary: "Stream live seq-ordered server and block events",
+			run:     runEventsCLI,
+		},
+		{
+			name:    "cache",
+			usage:   "cache <list|clean [--all]>",
+			summary: "Inspect or prune staged build cache",
+			run:     func(args []string) error { return dispatchSubcommands("open-crank-mcp cache", cacheCommands, args) },
+		},
+	}
+}
 
 func runDaemon(idleTimeout time.Duration, eventMode string) error {
 	paths, sdkErr := sdk.Resolve(sdk.OSEnv())
@@ -51,159 +126,157 @@ func runDaemon(idleTimeout time.Duration, eventMode string) error {
 }
 
 func runCLI(args []string) error {
-	switch args[0] {
-	case "api":
-		return runAPICLI(args[1:])
-	case "events":
-		return runEventsCLI(args[1:])
-	case "cache":
-		return runCacheCLI(args[1:])
-	default:
-		return fmt.Errorf("unknown subcommand %q (want: api, events, cache)", args[0])
-	}
+	return dispatchSubcommands("open-crank-mcp", topCommands, args)
 }
 
 func isHelpArg(s string) bool {
 	return s == "-h" || s == "--help" || s == "help"
 }
 
-func runAPICLI(args []string) error {
+func printSubcommandUsage(w io.Writer, prefix string, cmds []cliCommand) {
+	fmt.Fprintf(w, "Usage:\n")
+	for _, c := range cmds {
+		fmt.Fprintf(w, "  %s %-26s %s\n", prefix, c.usage, c.summary)
+	}
+}
+
+func dispatchSubcommands(prefix string, cmds []cliCommand, args []string) error {
 	if len(args) == 0 || isHelpArg(args[0]) {
-		fmt.Println("usage: open-crank-mcp api <list|describe <name>|call <method> [json-params]>")
+		printSubcommandUsage(os.Stdout, prefix, cmds)
 		return nil
 	}
-
-	switch args[0] {
-	case "describe":
-		if len(args) < 2 || isHelpArg(args[1]) {
-			fmt.Println("usage: open-crank-mcp api describe <method-or-event>")
-			return nil
+	for _, c := range cmds {
+		if c.name == args[0] {
+			return c.run(args[1:])
 		}
-	case "call":
-		if len(args) < 2 || isHelpArg(args[1]) {
-			fmt.Println("usage: open-crank-mcp api call <method> [json-params]")
-			return nil
-		}
-	case "list":
-		// handled below
-	default:
-		return fmt.Errorf("unknown api subcommand %q (want: list, describe, call)", args[0])
 	}
+	names := make([]string, len(cmds))
+	for i, c := range cmds {
+		names[i] = c.name
+	}
+	return fmt.Errorf("unknown subcommand %q (want: %s)", args[0], strings.Join(names, ", "))
+}
 
+func runAPIList(args []string) error {
+	if len(args) > 0 && isHelpArg(args[0]) {
+		fmt.Println("usage: open-crank-mcp api list")
+		return nil
+	}
 	client, err := daemon.EnsureRunning("")
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	ctx := context.Background()
-	switch args[0] {
-	case "list":
-		var doc block.HelpDoc
-		if err := client.Call(ctx, "help.all", nil, &doc); err != nil {
-			return err
-		}
-		fmt.Println("SERVER METHODS:")
-		for _, m := range doc.Methods {
+	var doc block.HelpDoc
+	if err := client.Call(context.Background(), "help.all", nil, &doc); err != nil {
+		return err
+	}
+	fmt.Println("SERVER METHODS:")
+	for _, m := range doc.Methods {
+		fmt.Printf("  %-20s %s\n", m.Name, m.Description)
+	}
+	for _, bt := range doc.BlockTypes {
+		fmt.Printf("\nBLOCK METHODS (%s):\n", bt.Creator)
+		for _, m := range bt.Methods {
 			fmt.Printf("  %-20s %s\n", m.Name, m.Description)
 		}
-		for _, bt := range doc.BlockTypes {
-			fmt.Printf("\nBLOCK METHODS (%s):\n", bt.Creator)
-			for _, m := range bt.Methods {
-				fmt.Printf("  %-20s %s\n", m.Name, m.Description)
-			}
-			fmt.Printf("\nINBOUND EVENTS (%s):\n", bt.Creator)
-			for _, e := range bt.InboundEvents {
-				fmt.Printf("  %-20s %s\n", e.Name, e.Description)
-			}
-			fmt.Printf("\nOUTBOUND EVENTS (%s):\n", bt.Creator)
-			for _, e := range bt.OutboundEvents {
-				fmt.Printf("  %-20s %s\n", e.Name, e.Description)
-			}
+		fmt.Printf("\nINBOUND EVENTS (%s):\n", bt.Creator)
+		for _, e := range bt.InboundEvents {
+			fmt.Printf("  %-20s %s\n", e.Name, e.Description)
 		}
-		return nil
+		fmt.Printf("\nOUTBOUND EVENTS (%s):\n", bt.Creator)
+		for _, e := range bt.OutboundEvents {
+			fmt.Printf("  %-20s %s\n", e.Name, e.Description)
+		}
+	}
+	return nil
+}
 
-	case "describe":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: open-crank-mcp api describe <method-or-event>")
+func runAPIDescribe(args []string) error {
+	if len(args) == 0 || isHelpArg(args[0]) {
+		fmt.Println("usage: open-crank-mcp api describe <method-or-event>")
+		return nil
+	}
+	client, err := daemon.EnsureRunning("")
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	target := args[0]
+	var doc block.HelpDoc
+	if err := client.Call(context.Background(), "help.all", nil, &doc); err != nil {
+		return err
+	}
+	for _, m := range doc.Methods {
+		if m.Name == target {
+			return printPrettyJSON(m)
 		}
-		target := args[1]
-		var doc block.HelpDoc
-		if err := client.Call(ctx, "help.all", nil, &doc); err != nil {
-			return err
-		}
-		for _, m := range doc.Methods {
-			if m.Name == target {
+	}
+	for _, bt := range doc.BlockTypes {
+		short := strings.TrimPrefix(target, bt.Creator+".")
+		for _, m := range bt.Methods {
+			if m.Name == short {
 				return printPrettyJSON(m)
 			}
 		}
-		for _, bt := range doc.BlockTypes {
-			short := strings.TrimPrefix(target, bt.Creator+".")
-			for _, m := range bt.Methods {
-				if m.Name == short {
-					return printPrettyJSON(m)
-				}
-			}
-			for _, e := range bt.InboundEvents {
-				if e.Name == short {
-					return printPrettyJSON(e)
-				}
-			}
-			for _, e := range bt.OutboundEvents {
-				if e.Name == short {
-					return printPrettyJSON(e)
-				}
+		for _, e := range bt.InboundEvents {
+			if e.Name == short {
+				return printPrettyJSON(e)
 			}
 		}
-		return fmt.Errorf("no method or event named %q", target)
-
-	case "call":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: open-crank-mcp api call <method> [json-params]")
-		}
-		method := args[1]
-		var params json.RawMessage
-		if len(args) >= 3 {
-			params = json.RawMessage(args[2])
-			if !json.Valid(params) {
-				return fmt.Errorf("invalid JSON params: %s", args[2])
+		for _, e := range bt.OutboundEvents {
+			if e.Name == short {
+				return printPrettyJSON(e)
 			}
 		}
-		raw, err := client.CallRaw(ctx, method, params)
-		if err != nil {
-			return err
-		}
-		var v any
-		if len(raw) > 0 && json.Unmarshal(raw, &v) == nil {
-			return printPrettyJSON(v)
-		}
-		fmt.Println("{}")
-		return nil
-
-	default:
-		return fmt.Errorf("unknown api subcommand %q (want: list, describe, call)", args[0])
 	}
+	return fmt.Errorf("no method or event named %q", target)
+}
+
+func runAPICall(args []string) error {
+	if len(args) == 0 || isHelpArg(args[0]) {
+		fmt.Println("usage: open-crank-mcp api call <method> [json-params]")
+		return nil
+	}
+	client, err := daemon.EnsureRunning("")
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	method := args[0]
+	var params json.RawMessage
+	if len(args) >= 2 {
+		params = json.RawMessage(args[1])
+		if !json.Valid(params) {
+			return fmt.Errorf("invalid JSON params: %s", args[1])
+		}
+	}
+	raw, err := client.CallRaw(context.Background(), method, params)
+	if err != nil {
+		return err
+	}
+	var v any
+	if len(raw) > 0 && json.Unmarshal(raw, &v) == nil {
+		return printPrettyJSON(v)
+	}
+	fmt.Println("{}")
+	return nil
 }
 
 func runEventsCLI(args []string) error {
-	asJSON := false
-	blockID := ""
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-h", "--help":
-			fmt.Println("usage: open-crank-mcp events [--json] [-b <block_id>]")
+	fs := flag.NewFlagSet("open-crank-mcp events", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "output events as newline-delimited JSON")
+	var blockID string
+	fs.StringVar(&blockID, "b", "", "filter events to a single block_id")
+	fs.StringVar(&blockID, "block", "", "filter events to a single block_id")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
 			return nil
-		case "--json":
-			asJSON = true
-		case "-b", "--block":
-			if i+1 >= len(args) {
-				return fmt.Errorf("%s requires a block_id", args[i])
-			}
-			i++
-			blockID = args[i]
-		default:
-			return fmt.Errorf("unknown events flag %q", args[i])
 		}
+		return err
 	}
 
 	client, err := daemon.EnsureRunning("")
@@ -220,7 +293,7 @@ func runEventsCLI(args []string) error {
 		return err
 	}
 
-	if asJSON {
+	if *asJSON {
 		b, _ := json.Marshal(map[string]any{"type": "snapshot", "seq": subRes.Seq, "blocks": subRes.Blocks})
 		fmt.Println(string(b))
 	} else {
@@ -238,7 +311,7 @@ func runEventsCLI(args []string) error {
 			if ev.Seq <= subRes.Seq {
 				continue
 			}
-			if asJSON {
+			if *asJSON {
 				b, _ := json.Marshal(ev)
 				fmt.Println(string(b))
 			} else {
@@ -249,34 +322,38 @@ func runEventsCLI(args []string) error {
 	}
 }
 
-func runCacheCLI(args []string) error {
-	if len(args) == 0 || isHelpArg(args[0]) {
-		fmt.Println("usage: open-crank-mcp cache <list|clean [--all]>")
+func runCacheList(args []string) error {
+	if len(args) > 0 && isHelpArg(args[0]) {
+		fmt.Println("usage: open-crank-mcp cache list")
 		return nil
 	}
-	switch args[0] {
-	case "list":
-		entries, err := stage.List("")
-		if err != nil {
-			return err
-		}
-		return printPrettyJSON(entries)
-	case "clean":
-		maxAge := stage.DefaultTTL
-		for _, a := range args[1:] {
-			if a == "--all" {
-				maxAge = 0
-			}
-		}
-		res, err := stage.Clean("", maxAge, time.Time{})
-		if err != nil {
-			return err
-		}
-		fmt.Printf("removed %d cache entries (kept %d)\n", len(res.Removed), len(res.Kept))
-		return nil
-	default:
-		return fmt.Errorf("unknown cache subcommand %q (want: list, clean)", args[0])
+	entries, err := stage.List("")
+	if err != nil {
+		return err
 	}
+	return printPrettyJSON(entries)
+}
+
+func runCacheClean(args []string) error {
+	fs := flag.NewFlagSet("open-crank-mcp cache clean", flag.ContinueOnError)
+	cleanAll := fs.Bool("all", false, "remove all staged cache entries instead of only entries older than 7 days")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	maxAge := stage.DefaultTTL
+	if *cleanAll {
+		maxAge = 0
+	}
+	res, err := stage.Clean("", maxAge, time.Time{})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("removed %d cache entries (kept %d)\n", len(res.Removed), len(res.Kept))
+	return nil
 }
 
 func printPrettyJSON(v any) error {
