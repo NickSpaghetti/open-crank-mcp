@@ -13,6 +13,7 @@ func TestSanitizeName(t *testing.T) {
 		want string
 	}{
 		{"missile-command", "missile-command"},
+		{"azAZ09", "azAZ09"},
 		{"my_game_01", "my_game_01"},
 		{"My Playdate Game!", "My_Playdate_Game"},
 		{"...weird...name...", "weird___name"},
@@ -86,6 +87,74 @@ func TestDefaultCacheDirEnvOverride(t *testing.T) {
 	}
 }
 
+func TestDefaultCacheDirXDGAndFallback(t *testing.T) {
+	t.Setenv(EnvVarCacheDir, "")
+	xdg := filepath.Join(t.TempDir(), "xdg")
+	t.Setenv("XDG_CACHE_HOME", xdg)
+
+	got, err := DefaultCacheDir()
+	if err != nil {
+		t.Fatalf("DefaultCacheDir(XDG): %v", err)
+	}
+	if got != filepath.Join(xdg, "open-crank") {
+		t.Errorf("DefaultCacheDir(XDG) = %q, want %q", got, filepath.Join(xdg, "open-crank"))
+	}
+
+	t.Setenv("XDG_CACHE_HOME", "")
+	got2, err := DefaultCacheDir()
+	if err != nil {
+		t.Fatalf("DefaultCacheDir(fallback): %v", err)
+	}
+	if filepath.Base(got2) != "open-crank" {
+		t.Errorf("DefaultCacheDir(fallback) = %q, want .../open-crank", got2)
+	}
+}
+
+func TestCanonicalPathAndListEdgeCases(t *testing.T) {
+	if _, err := CanonicalPath("   "); err == nil {
+		t.Error("CanonicalPath(blank) = nil, want error")
+	}
+
+	realDir := filepath.Join(t.TempDir(), "real-game")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link-game")
+	if err := os.Symlink(realDir, linkDir); err == nil {
+		gotReal, err1 := CanonicalPath(realDir)
+		gotLink, err2 := CanonicalPath(linkDir)
+		if err1 != nil || err2 != nil || gotReal != gotLink {
+			t.Errorf("CanonicalPath(symlink) = %q (%v), want %q (%v)", gotLink, err2, gotReal, err1)
+		}
+	}
+
+	// Nonexistent cache root returns empty non-nil slice.
+	entries, err := List(filepath.Join(t.TempDir(), "missing"))
+	if err != nil {
+		t.Fatalf("List(missing): %v", err)
+	}
+	if entries == nil || len(entries) != 0 {
+		t.Errorf("List(missing) = %#v, want empty slice", entries)
+	}
+
+	// Entry without meta.json falls back to directory mtime; stray files ignored.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "stray.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noMeta := filepath.Join(root, "proj", "abcdef0123456789")
+	if err := os.MkdirAll(noMeta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = List(root)
+	if err != nil {
+		t.Fatalf("List(noMeta): %v", err)
+	}
+	if len(entries) != 1 || entries[0].ProjectName != "proj" || entries[0].LastUsed.IsZero() {
+		t.Errorf("List(noMeta) = %+v", entries)
+	}
+}
+
 func TestCleanTTLAndAll(t *testing.T) {
 	cacheRoot := t.TempDir()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
@@ -105,7 +174,7 @@ func TestCleanTTLAndAll(t *testing.T) {
 		SourceDir:   "/src/fresh-game",
 		ProjectName: "fresh-game",
 		Language:    "c",
-		LastUsed:    now.Add(-2 * 24 * time.Hour),
+		LastUsed:    now.Add(1 * time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -114,11 +183,20 @@ func TestCleanTTLAndAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(listed) != 2 {
-		t.Fatalf("len(List) = %d, want 2", len(listed))
+	if len(listed) != 2 || listed[0].ProjectName != "fresh-game" || listed[1].ProjectName != "old-game" {
+		t.Fatalf("List = %+v, want [fresh-game, old-game]", listed)
 	}
 
-	res, err := Clean(cacheRoot, DefaultTTL, now)
+	// Verify empty cacheRoot delegates to DefaultCacheDir.
+	t.Setenv(EnvVarCacheDir, cacheRoot)
+	if e, err := EntryDir("", "/tmp/demo"); err != nil || filepath.Dir(filepath.Dir(e.Root)) != cacheRoot {
+		t.Fatalf("EntryDir(\"\") = %+v, %v", e, err)
+	}
+	if defListed, err := List(""); err != nil || len(defListed) != 2 {
+		t.Fatalf("List(\"\") = %d, %v", len(defListed), err)
+	}
+
+	res, err := Clean("", DefaultTTL, now)
 	if err != nil {
 		t.Fatalf("Clean(DefaultTTL): %v", err)
 	}
@@ -146,5 +224,33 @@ func TestCleanTTLAndAll(t *testing.T) {
 	}
 	if len(resAll.Kept) != 0 {
 		t.Errorf("Clean(0) Kept = %v, want empty", resAll.Kept)
+	}
+
+	// Clean with zero now uses time.Now() and removes an ancient entry.
+	ancient := filepath.Join(cacheRoot, "ancient-game", "3333333333333333")
+	if err := WriteMeta(filepath.Join(ancient, "meta.json"), Meta{
+		SourceDir:   "/src/ancient",
+		ProjectName: "ancient-game",
+		Language:    "lua",
+		LastUsed:    time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resZeroNow, err := Clean(cacheRoot, DefaultTTL, time.Time{})
+	if err != nil || len(resZeroNow.Removed) != 1 || resZeroNow.Removed[0] != ancient {
+		t.Fatalf("Clean(zero now) = %+v, %v; want [%s]", resZeroNow, err, ancient)
+	}
+
+	// copyFile with perm == 0 defaults to 0o644.
+	srcFile := filepath.Join(t.TempDir(), "in.txt")
+	dstFile := filepath.Join(t.TempDir(), "out.txt")
+	if err := os.WriteFile(srcFile, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(srcFile, dstFile, 0); err != nil {
+		t.Fatalf("copyFile(perm=0): %v", err)
+	}
+	if st, err := os.Stat(dstFile); err != nil || st.Mode().Perm()&0o600 != 0o600 {
+		t.Fatalf("copyFile(perm=0) mode = %v, err = %v", st.Mode(), err)
 	}
 }

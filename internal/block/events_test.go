@@ -52,3 +52,18 @@ func TestEventBusDropsSlowSubscriberWithoutBlocking(t *testing.T) {
 		t.Errorf("fast got %q, %q, want a, b", g1.Name, g2.Name)
 	}
 }
+
+func TestEventBusDefaultBufferAndDistinctSubscribers(t *testing.T) {
+	bus := NewEventBus()
+	s1, _ := bus.Subscribe(0)
+	s2, _ := bus.Subscribe(0)
+	defer s2.Close()
+
+	s1.Close()
+	bus.Publish(Event{Type: EventTypeServer, Name: "only-s2"})
+
+	ev := <-s2.Events()
+	if ev.Name != "only-s2" || bus.Seq() != 1 {
+		t.Errorf("s2 got %+v, seq=%d", ev, bus.Seq())
+	}
+}

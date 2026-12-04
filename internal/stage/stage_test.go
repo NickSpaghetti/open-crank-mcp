@@ -8,6 +8,7 @@ import (
 	"time"
 
 	opencrank "github.com/NickSpaghetti/open-crank-mcp"
+	"github.com/NickSpaghetti/open-crank-mcp/internal/sdk"
 	"github.com/NickSpaghetti/open-crank-mcp/internal/setup"
 	"github.com/NickSpaghetti/open-crank-mcp/internal/stage"
 )
@@ -103,8 +104,29 @@ func TestStageLuaZeroTouchAndIncremental(t *testing.T) {
 		t.Errorf("untouched staged main.lua mtime changed: %v -> %v", stagedMainInfo1.ModTime(), stagedMainInfo2.ModTime())
 	}
 
-	// Delete helper.lua from real sourceDir -> pruned from staging, harness kept.
+	// Modify main.lua in real sourceDir -> synced and re-patched with import.
+	editedMain := "-- edited\nfunction playdate.update()\nend\n"
+	writeFile(t, filepath.Join(gameDir, "Source", "main.lua"), editedMain)
+	resEdit, err := stage.Stage(gameDir, opts)
+	if err != nil {
+		t.Fatalf("Stage (after edit): %v", err)
+	}
+	if resEdit.FilesCopied != 1 {
+		t.Errorf("Stage (after edit) FilesCopied = %d, want 1", resEdit.FilesCopied)
+	}
+	editedStagedBytes, err := os.ReadFile(filepath.Join(resEdit.Entry.SrcDir, "Source", "main.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(editedStagedBytes), "-- edited") || !strings.Contains(string(editedStagedBytes), `import "mcp_harness"`) {
+		t.Errorf("edited staged main.lua missing edit or harness import: %q", string(editedStagedBytes))
+	}
+
+	// Delete helper.lua from real sourceDir -> pruned from staging, triggers re-setup.
 	if err := os.Remove(filepath.Join(gameDir, "Source", "helper.lua")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(resEdit.Entry.SrcDir, "Source", "mcp_harness.lua")); err != nil {
 		t.Fatal(err)
 	}
 	res3, err := stage.Stage(gameDir, opts)
@@ -118,7 +140,50 @@ func TestStageLuaZeroTouchAndIncremental(t *testing.T) {
 		t.Errorf("deleted helper.lua still present in staging")
 	}
 	if _, err := os.Stat(filepath.Join(res3.Entry.SrcDir, "Source", "mcp_harness.lua")); err != nil {
-		t.Errorf("injected mcp_harness.lua was wrongly pruned: %v", err)
+		t.Errorf("mcp_harness.lua was not re-injected after file removal: %v", err)
+	}
+
+	// Simulate language change in meta.json -> triggers re-injection.
+	mLang, err := stage.ReadMeta(res3.Entry.MetaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mLang.Language = "c"
+	if err := stage.WriteMeta(res3.Entry.MetaPath, mLang); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(res3.Entry.SrcDir, "Source", "mcp_harness.lua")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stage.Stage(gameDir, opts); err != nil {
+		t.Fatalf("Stage (language change): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(res3.Entry.SrcDir, "Source", "mcp_harness.lua")); err != nil {
+		t.Errorf("mcp_harness.lua was not re-injected after language change: %v", err)
+	}
+
+	// Simulate harness upgrade (fingerprint changed in meta.json) -> triggers re-injection.
+	m, err := stage.ReadMeta(res3.Entry.MetaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origFP := m.HarnessFingerprint
+	m.HarnessFingerprint = "stale-fp"
+	if err := stage.WriteMeta(res3.Entry.MetaPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(res3.Entry.SrcDir, "Source", "mcp_harness.lua")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stage.Stage(gameDir, opts); err != nil {
+		t.Fatalf("Stage 4 (fingerprint drift): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(res3.Entry.SrcDir, "Source", "mcp_harness.lua")); err != nil {
+		t.Errorf("mcp_harness.lua was not re-injected after fingerprint drift: %v", err)
+	}
+	m2, err := stage.ReadMeta(res3.Entry.MetaPath)
+	if err != nil || m2.HarnessFingerprint != origFP {
+		t.Errorf("fingerprint = %q, want %q", m2.HarnessFingerprint, origFP)
 	}
 }
 
@@ -216,5 +281,105 @@ func TestRewriteOutput(t *testing.T) {
 	want := realSrc + "/src/main.c:42:5: error: undeclared identifier\n"
 	if got != want {
 		t.Errorf("RewriteOutput = %q, want %q", got, want)
+	}
+	if got := stage.RewriteOutput("", stageSrc, realSrc); got != "" {
+		t.Errorf("RewriteOutput(empty) = %q, want empty", got)
+	}
+}
+
+func TestAlreadyWiredCAndUnknown(t *testing.T) {
+	dir := t.TempDir()
+	if stage.AlreadyWired(dir, setup.C) {
+		t.Error("empty dir reported AlreadyWired(C) = true")
+	}
+	writeFile(t, filepath.Join(dir, "CMakeLists.txt"), "add_library(g SHARED src/mcp_harness.c)\n")
+	if !stage.AlreadyWired(dir, setup.C) {
+		t.Error("CMakeLists with mcp_harness.c reported AlreadyWired(C) = false")
+	}
+
+	dir2 := t.TempDir()
+	writeFile(t, filepath.Join(dir2, "src", "mcp_harness.c"), "// harness\n")
+	if !stage.AlreadyWired(dir2, setup.C) {
+		t.Error("dir with src/mcp_harness.c reported AlreadyWired(C) = false")
+	}
+	if stage.AlreadyWired(dir2, setup.Language("unknown")) {
+		t.Error("unknown language reported AlreadyWired = true")
+	}
+}
+
+func TestStageManualStepsRewrittenAndNilHarnessErrors(t *testing.T) {
+	cacheRoot := t.TempDir()
+	gameDir := filepath.Join(t.TempDir(), "custom-c")
+	writeFile(t, filepath.Join(gameDir, "CMakeLists.txt"), "project(custom)\n")
+	writeFile(t, filepath.Join(gameDir, ".DS_Store"), "junk")
+
+	if _, err := stage.Stage(gameDir, stage.Options{CacheRoot: cacheRoot}); err == nil {
+		t.Fatal("Stage with nil HarnessFS succeeded, want error")
+	}
+
+	res, err := stage.Stage(gameDir, stage.Options{
+		CacheRoot: cacheRoot,
+		HarnessFS: opencrank.HarnessFS,
+	})
+	if err != nil {
+		t.Fatalf("Stage(custom-c): %v", err)
+	}
+	if len(res.ManualSteps) == 0 {
+		t.Fatal("expected ManualSteps for custom CMakeLists with no eventHandler")
+	}
+	for _, step := range res.ManualSteps {
+		if strings.Contains(step, res.Entry.SrcDir) {
+			t.Errorf("manual step leaked staged path: %s", step)
+		}
+		if !strings.Contains(step, res.Entry.SourceDir) {
+			t.Errorf("manual step missing real source path: %s", step)
+		}
+	}
+}
+
+func TestStageBuildWithFakePDC(t *testing.T) {
+	fakePDC := filepath.Join(t.TempDir(), "pdc")
+	script := "#!/bin/sh\necho \"$3:1: warning: test\" >&2\nmkdir -p \"$4\"\n"
+	if err := os.WriteFile(fakePDC, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	paths := sdk.Paths{Root: t.TempDir(), PDC: fakePDC}
+
+	// Unwired Lua game -> staged build + rewritten output.
+	cacheRoot := t.TempDir()
+	gameDir := filepath.Join(t.TempDir(), "fake-lua")
+	writeFile(t, filepath.Join(gameDir, "Source", "main.lua"), "function playdate.update() end\n")
+
+	res, err := stage.Build(gameDir, paths, stage.Options{
+		CacheRoot: cacheRoot,
+		HarnessFS: opencrank.HarnessFS,
+	})
+	if err != nil {
+		t.Fatalf("stage.Build(unwired): %v\n%s", err, res.Output)
+	}
+	if !res.Stage.Injected {
+		t.Error("expected Stage.Injected = true")
+	}
+	if strings.Contains(res.Output, res.Stage.Entry.SrcDir) {
+		t.Errorf("output leaked staged path: %s", res.Output)
+	}
+	if !strings.Contains(res.Output, res.Stage.Entry.SourceDir) {
+		t.Errorf("output missing real path: %s", res.Output)
+	}
+
+	// Already-wired Lua game -> builds directly without injection.
+	wiredDir := filepath.Join(t.TempDir(), "wired-lua")
+	writeFile(t, filepath.Join(wiredDir, "Source", "main.lua"), "import \"mcp_harness\"\n")
+	writeFile(t, filepath.Join(wiredDir, "Source", "mcp_harness.lua"), "-- wired\n")
+
+	res2, err := stage.Build(wiredDir, paths, stage.Options{
+		CacheRoot: cacheRoot,
+		HarnessFS: opencrank.HarnessFS,
+	})
+	if err != nil {
+		t.Fatalf("stage.Build(wired): %v\n%s", err, res2.Output)
+	}
+	if res2.Stage.Injected {
+		t.Error("expected Stage.Injected = false for wired project")
 	}
 }

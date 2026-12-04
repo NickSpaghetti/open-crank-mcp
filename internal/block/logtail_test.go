@@ -21,10 +21,19 @@ func TestTailGameLogsStreamsAndHandlesTornLineAndRotation(t *testing.T) {
 		got <- e
 	})
 
-	// Create mcp/ and write a complete line + a torn second line.
+	// Create mcp/ and write a partial line with NO trailing newline first (must wait).
 	if err := os.MkdirAll(mcpDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(logPath, []byte(`{"type":"print","message":"hello","ms":10}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-got:
+		t.Fatalf("unexpected entry before newline: %+v", e)
+	case <-time.After(150 * time.Millisecond):
+	}
+	// Now complete line 1 with newline + start a torn second line.
 	part1 := `{"type":"print","message":"hello","ms":10}` + "\n" + `{"type":"error","mes`
 	if err := os.WriteFile(logPath, []byte(part1), 0o644); err != nil {
 		t.Fatal(err)
@@ -72,5 +81,23 @@ func TestTailGameLogsStreamsAndHandlesTornLineAndRotation(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for post-rotation entry")
+	}
+}
+
+func TestParseGameLogsTornAndMalformed(t *testing.T) {
+	// Malformed non-final line must return an error.
+	bad := []byte("not-json\n" + `{"type":"print","message":"ok","ms":1}` + "\n")
+	if _, err := ParseGameLogs(bad); err == nil {
+		t.Fatal("ParseGameLogs(malformed non-final) = nil, want error")
+	}
+
+	// Malformed final line is tolerated (torn write).
+	torn := []byte("\n" + `{"type":"print","message":"ok","ms":1}` + "\n" + `{"type":"print","mes`)
+	entries, err := ParseGameLogs(torn)
+	if err != nil {
+		t.Fatalf("ParseGameLogs(torn): %v", err)
+	}
+	if len(entries) != 1 || entries[0].Message != "ok" {
+		t.Fatalf("entries = %+v, want 1 ok entry", entries)
 	}
 }

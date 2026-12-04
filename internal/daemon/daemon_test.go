@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -97,5 +99,145 @@ func TestDaemonServerAndClientRoundTrip(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("Serve returned error: %v", err)
+	}
+}
+
+func TestMapErrorAndSocketPath(t *testing.T) {
+	cases := []struct {
+		err  error
+		code string
+	}{
+		{block.ErrBlockNotFound, "not_found"},
+		{block.ErrMethodNotFound, "method_not_found"},
+		{block.ErrBadRequest, "bad_request"},
+		{block.ErrNoBlocks, "conflict"},
+		{block.ErrAmbiguousBlock, "conflict"},
+		{block.ErrNotRunning, "conflict"},
+		{block.ErrHarness, "harness_error"},
+		{block.ErrNoSDK, "no_sdk"},
+		{errors.New("other"), "internal_error"},
+	}
+	for _, tc := range cases {
+		got := mapError(fmt.Errorf("wrap: %w", tc.err))
+		if got == nil || got.Code != tc.code {
+			t.Errorf("mapError(%v) = %+v, want code %q", tc.err, got, tc.code)
+		}
+		if got.Error() == "" {
+			t.Errorf("RPCError.Error() is empty")
+		}
+	}
+	if mapError(nil) != nil {
+		t.Error("mapError(nil) != nil")
+	}
+
+	custom := filepath.Join(t.TempDir(), "custom.sock")
+	t.Setenv(EnvVarSocket, custom)
+	gotSock, err := DefaultSocketPath()
+	if err != nil || gotSock != custom {
+		t.Errorf("DefaultSocketPath(override) = %q, %v; want %q", gotSock, err, custom)
+	}
+
+	t.Setenv(EnvVarSocket, "")
+	xdg := filepath.Join(t.TempDir(), "xdg-run")
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	gotXDG, err := DefaultSocketPath()
+	if err != nil || gotXDG == "" {
+		t.Errorf("DefaultSocketPath(XDG) = %q, %v", gotXDG, err)
+	}
+}
+
+func TestDaemonDispatchAllEndpoints(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "dispatch.sock")
+	t.Setenv("OPEN_CRANK_CACHE_DIR", t.TempDir())
+
+	mgr := block.NewManager(block.ManagerOptions{
+		SDKErr: errors.New("no sdk"),
+	})
+	srv, err := NewServer(ServerOptions{
+		Manager:    mgr,
+		Version:    "test-dispatch",
+		SocketPath: sock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.SocketPath() != sock {
+		t.Errorf("SocketPath() = %q, want %q", srv.SocketPath(), sock)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx) }()
+
+	var client *Client
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		if c, err := Dial(sock); err == nil {
+			client = c
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if client == nil {
+		cancel()
+		t.Fatal("failed to dial daemon")
+	}
+	defer client.Close()
+
+	// server.event_mode query & set
+	var modeRes map[string]string
+	if err := client.Call(ctx, "server.event_mode", map[string]string{"mode": "queued"}, &modeRes); err != nil {
+		t.Fatalf("server.event_mode: %v", err)
+	}
+	if modeRes["mode"] != "queued" {
+		t.Errorf("mode = %q, want queued", modeRes["mode"])
+	}
+
+	// server.doctor
+	var docRes map[string]string
+	if err := client.Call(ctx, "server.doctor", nil, &docRes); err != nil {
+		t.Fatalf("server.doctor: %v", err)
+	}
+	if docRes["report"] == "" {
+		t.Error("server.doctor returned empty report")
+	}
+
+	// block.list, cache.list, cache.clean
+	var listRes map[string]any
+	if err := client.Call(ctx, "block.list", nil, &listRes); err != nil {
+		t.Fatalf("block.list: %v", err)
+	}
+	if err := client.Call(ctx, "cache.list", nil, &listRes); err != nil {
+		t.Fatalf("cache.list: %v", err)
+	}
+	if err := client.Call(ctx, "cache.clean", map[string]bool{"all": true}, &listRes); err != nil {
+		t.Fatalf("cache.clean: %v", err)
+	}
+
+	// Error paths for block.* and project.*
+	for _, tc := range []struct {
+		method string
+		params any
+		code   string
+	}{
+		{"block.describe", map[string]string{"block_id": "blk_99"}, "not_found"},
+		{"block.close", map[string]string{"block_id": "blk_99"}, "not_found"},
+		{"block.method", map[string]any{"block_id": "blk_99", "method": "status"}, "not_found"},
+		{"block.method", map[string]any{"block_id": "blk_99"}, "bad_request"},
+		{"block.event", map[string]any{"block_id": "blk_99", "event": map[string]string{"type": "input_reset"}}, "not_found"},
+		{"block.create", map[string]string{"source_dir": "/tmp/x"}, "no_sdk"},
+		{"project.build", map[string]string{"source_dir": "/tmp/x"}, "no_sdk"},
+		{"project.setup", map[string]string{"source_dir": t.TempDir(), "language": "invalid"}, "bad_request"},
+		{"project.teardown", map[string]string{"source_dir": t.TempDir(), "language": "invalid"}, "bad_request"},
+	} {
+		err := client.Call(ctx, tc.method, tc.params, nil)
+		var rpcErr *RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != tc.code {
+			t.Errorf("%s -> err=%v, want code %q", tc.method, err, tc.code)
+		}
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Serve: %v", err)
 	}
 }
