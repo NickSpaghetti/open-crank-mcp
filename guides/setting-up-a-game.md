@@ -1,34 +1,39 @@
 # Setting up a game
 
-Wiring the harness into a game with the `setup` tool.
+Most games need no manual setup step.
 
-Do this once per project. The server can build and launch a game without it, but
-screenshots, state and input all need the harness.
+When you call `block_create` or `build_game` with `source_dir`, the server stages your project into `~/.cache/open-crank/<projectName>/<hash>/src`, injects `mcp_harness.lua` or `mcp_harness.c` into the staged copy, compiles the `.pdx` in `~/.cache/open-crank/<projectName>/<hash>/build`, and rewrites compiler error paths back to your real `source_dir`.
 
-Once the server is connected (see [connecting.md](connecting.md)), call `setup`
-with `source_dir` pointing at your project. It detects whether the project is
-Lua, C or a hybrid of both, copies the harness in, and patches `main.lua`,
-`CMakeLists.txt` or your `eventHandler`. Pass `language` (`lua`, `c` or
-`hybrid`) to override detection.
+## How staged builds work
 
-The response says what it did:
+- Your repository stays clean. No harness files, `CMakeLists.txt` edits, or C input rewrites touch `source_dir`.
+- The `<hash>` comes from the canonical `source_dir` path. Repeated C builds reuse the warm CMake build directory in `<hash>/build`, and untouched files keep their timestamps.
+- The server skips `.git`, `build`, `.open-crank`, `node_modules`, and `*.pdx` during sync, and removes staged files you deleted from `source_dir`.
+- Each cache entry records `last_used` in `meta.json`. Prune entries older than seven days with `./open-crank-mcp cache clean`, or remove all entries with `./open-crank-mcp cache clean --all`.
 
-| Field | What it holds |
+## Language behavior
+
+| Project type | Staged injection behavior |
 |---|---|
-| `language` | What it detected or was told. |
-| `files_copied` | Harness files it copied in. |
-| `files_patched` | Files it edited. An entry with `changed: false` was already current. |
-| `manual_steps` | C only. Anything it found but could not safely automate, such as no `PlaydateAPI*` variable it can identify from your update callback. It does not guess. |
+| Lua | Copies `mcp_harness.lua` and appends `import "mcp_harness"` in staged `Source/main.lua`. Works with no manual steps. |
+| Hybrid (C and Lua) | Uses the Lua bridge because the Lua VM drives the update loop. Works with no manual steps. |
+| Standard C | Copies `mcp_harness.h` and `mcp_harness.c`, patches staged `CMakeLists.txt`, patches `eventHandler` and the update callback, and rewrites SDK input calls in staged `.c` files. |
+| Non-standard C | If the scanner cannot locate `eventHandler` or a `PlaydateAPI*` pointer in the update callback, `block_create` and `build_game` report `manual_steps`. |
 
-Re-running `setup` is safe. It is also how you update a game's copy of the
-harness.
+## Explicit wiring fallback for non-standard C
 
-The `teardown` tool reverses it. It strips what `setup` added and removes the
-copied harness files. If it finds any harness reference it cannot attribute to
-its own insertion, it leaves the whole project untouched rather than undo half
-of it. A hand-wired project, and any C project whose input calls `setup` has
-rewritten, make `teardown` a no-op. See
-[harness-wiring.md](harness-wiring.md#why-teardown-refuses-to-do-a-partial-job).
+If your project already contains `Source/mcp_harness.lua`, `src/mcp_harness.c`, or a `CMakeLists.txt` reference to `mcp_harness.c`, staged injection skips patching and builds `source_dir` directly.
 
-Both tools work on the filesystem only. No Simulator needs to be running, and
-neither touches anything outside `source_dir`.
+To wire a non-standard C project in place via the CLI:
+
+```
+open-crank-mcp api call project.setup '{"source_dir":"/path/to/game"}'
+```
+
+To reverse in-place wiring:
+
+```
+open-crank-mcp api call project.teardown '{"source_dir":"/path/to/game"}'
+```
+
+`project.teardown` leaves a project untouched if it finds hand-edited harness references or rewritten C input calls. See [harness-wiring.md](harness-wiring.md#why-teardown-refuses-to-do-a-partial-job).

@@ -40,9 +40,9 @@ has been executed.
 
 | Guide | What it covers |
 |---|---|
-| [setting up a game](guides/setting-up-a-game.md) | The `setup` tool. Detects Lua, C or hybrid, copies the harness in, patches the glue. |
-| [wiring it by hand](guides/harness-wiring.md) | What `setup` does under the hood, for when it leaves you a `manual_steps` entry. |
-| [exposing game state](guides/exposing-game-state.md) | `get_game_state` returns nothing until your game registers a state function. The highest-value thing you can add for an agent. |
+| [setting up a game](guides/setting-up-a-game.md) | Zero-touch staged builds under `~/.cache/open-crank/<projectName>/<hash>` for Lua, C, and hybrid games, plus the fallback for non-standard C layouts. |
+| [wiring it by hand](guides/harness-wiring.md) | What staged injection does under the hood, for when a C game leaves a `manual_steps` entry. |
+| [exposing game state](guides/exposing-game-state.md) | `get_game_state` returns nothing until your game defines `_playdate_mcp_state()` in Lua or registers a C state function. |
 
 **Using it**
 
@@ -242,43 +242,44 @@ SDK or none.
 
 ## Tools
 
-Nineteen, in roughly the order you use them. Every one of their schemas, exactly as a
-client receives them, is in [docs/mcp-schema.json](docs/mcp-schema.json).
+Fifteen MCP tools backed by a persistent background daemon that owns `playdate.simulator` blocks. Every schema, exactly as a client receives it, is in [docs/mcp-schema.json](docs/mcp-schema.json).
+
+Every block-scoped tool takes an optional `block_id`. Omit `block_id` when one block is running. Pass `block_id` when multiple blocks run side by side.
 
 | Tool | What it does |
 |---|---|
-| `setup` | Copies the harness into a game and patches `main.lua`/`CMakeLists.txt`/your `eventHandler` to call it. Detects Lua, C, or hybrid. Safe to re-run. Check `manual_steps` in the response for anything it could not automate. |
-| `teardown` | Reverses `setup`. Removes the copied harness and strips what it patched. |
-| `build_game` | Detects the project type and builds a `.pdx`. Returns compile errors and warnings either way. |
-| `launch_simulator` | Launches the Simulator with a `.pdx`. |
-| `stop_simulator` | Stops the running Simulator. |
-| `restart_simulator` | Stops and relaunches with the same `.pdx`. |
-| `get_status` | Whether the Simulator is running, its bundle ID, and whether the harness answers. |
-| `get_screenshot` | The current screen as a PNG. |
-| `press_button` | Taps `a`, `b`, `up`, `down`, `left` or `right`. Omit `duration_ms` for a tap; pass one to hold for that long. Releases either way. |
-| `hold_button` | Holds a button down until something lets it go. For what a player would hold rather than tap: walking, steering, charging a shot. |
-| `release_button` | Ends a hold. Forces the button up briefly, then hands it back to real input. |
-| `set_crank` | Overrides the crank angle and delta. Omit `duration_ms` and it holds. `crank_dock` takes `docked` or `undocked`. |
-| `reset_input` | Drops every override at once, buttons and crank. The only way to release a crank set with no `duration_ms`. |
-| `get_game_state` | Your game's registered state inspector, as JSON. The shape is entirely game-defined. |
-| `list_entities` | Sprites in the display list: position, bounds, tag, z-index, visibility. Complete for Lua. For C only sprites with a collision rect are included, so check the `complete` field. |
-| `get_logs` | The Simulator process's own stdout and stderr. |
-| `get_game_logs` | A Lua game's `print()` output and tracebacks, written to disk per entry. Not applicable to C games. |
-| `read_save_data` | Reads a JSON save file from the game's data directory. Omit `filename` to list what is there. |
+| `block_create` | Creates a `playdate.simulator` block. Pass `source_dir` to stage into `~/.cache/open-crank/<projectName>/<hash>`, inject `mcp_harness.lua` or `mcp_harness.c`, build, and launch without modifying your repo. Pass `pdx_path` to launch an existing `.pdx`. |
+| `block_list` | Lists all active simulator blocks owned by the daemon. |
+| `block_describe` | Returns a block's details and self-describing API (methods, inbound events, and outbound events). |
+| `block_close` | Stops the Simulator and removes the block. |
+| `block_event` | Sends an ordered inbound input event to a block. Accepts `type: "button"` (`action`: `press`, `hold`, or `release`), `type: "crank"` (`angle`, `delta`, `dock`, `duration_ms`), or `type: "input_reset"`. |
+| `build_game` | Stages (unless already wired) and builds a Lua, C, or hybrid game into a `.pdx`. Rewrites compiler error paths back to `source_dir`. |
+| `get_status` | Reports whether the Simulator is running, its bundle ID, and whether the in-game bridge answers. |
+| `restart_simulator` | Stops and relaunches the block's Simulator with the same `.pdx`. |
+| `get_screenshot` | Returns the current 400x240 screen as a PNG. |
+| `get_game_state` | Calls the game's state function (`_playdate_mcp_state` in Lua, `mcp.registerState`, or `mcp_harness_register_state` in C) and returns JSON. |
+| `list_entities` | Lists sprites in the display list with position, bounds, tag, z-index, and visibility. Complete for Lua; for C only sprites with a collision rect appear, so check `complete`. |
+| `get_logs` | Returns the Simulator process stdout and stderr. |
+| `get_game_logs` | Returns a Lua game's `print()` output and tracebacks written to disk per entry. Not applicable to pure C games. |
+| `read_save_data` | Reads a JSON save file from the game's data directory. Omit `filename` to list available files. |
 | `write_save_data` | Writes a JSON value to a save file in the game's data directory. |
 
-The two log tools are not interchangeable. See
-[guides/reading-the-logs.md](guides/reading-the-logs.md).
+The server also exposes two MCP resources (`playdate://blocks` and `playdate://help`) and bridges daemon outbound events (`started`, `stopped`, `exited`, `game_log`, `sim_output`, `harness_connected`, `harness_version_drift`) to MCP notifications.
 
-Three verbs for buttons rather than one flag, because they are three different
-intentions. `press_button` taps. Omit `duration_ms` and you get a press the game is
-guaranteed to see, then a release. `hold_button` takes no duration at all and stays
-down. `release_button` lets go.
+The two log tools are not interchangeable. See [guides/reading-the-logs.md](guides/reading-the-logs.md).
 
-`press_button` and `set_crank` still treat an omitted `duration_ms` differently, and
-that difference is deliberate: a tap is what you almost always mean by "press", while a
-crank is a position and stays where you put it. `reset_input` hands everything back.
+### CLI subcommands
 
+The same binary also talks to the daemon from the command line, auto-starting the daemon on demand.
+
+| Command | Does |
+|---|---|
+| `open-crank-mcp api list` | Prints every server method, block method, inbound event, and outbound event from `help.all`. |
+| `open-crank-mcp api describe <name>` | Prints the JSON Schema for one method or event. |
+| `open-crank-mcp api call <method> [json]` | Invokes a method on the daemon and prints the JSON response. |
+| `open-crank-mcp events [--json] [-b id]` | Streams live `seq`-ordered server and block events. |
+| `open-crank-mcp cache list` | Lists staged build cache entries under `~/.cache/open-crank`. |
+| `open-crank-mcp cache clean [--all]` | Prunes staged cache entries older than seven days (from `meta.json`), or all entries with `--all`. |
 
 ## Rough edges
 
@@ -289,10 +290,7 @@ one fact drift.
 
 **Both modes**
 
-- Nothing supervises the Simulator an agent launched, so a client that disconnects
-  without calling `stop_simulator` leaves it running, and the next `launch_simulator`
-  adds a second one answering the same harness. See
-  [Two Simulators answer at once](guides/troubleshooting.md#two-simulators-answer-at-once).
+- The background daemon supervises Simulator blocks across MCP disconnects, so reconnecting reattaches to the same block. Launching a second Simulator manually outside the daemon for the same bundle ID still collides on `command.json`. See [Two Simulators answer at once](guides/troubleshooting.md#two-simulators-answer-at-once).
 
 **Container mode only**
 
@@ -400,27 +398,33 @@ weekly upstream checks are not part of it.
 
 ### Flags
 
-Five. `-doctor` is the one to reach for when something is wrong; `-http` you
-almost certainly do not want.
+`-doctor` is the flag to reach for when something is wrong.
 
 | Flag | Default | What it does |
 |---|---|---|
-| `-doctor` | off | Checks the environment and prints a report, then exits: the resolved SDK and every candidate considered, whether the Simulator's shared libraries resolve, what `pdc --version` says, where a game's data directory would be looked for, and on macOS whether the Simulator appears never to have run. The same checks `make smoke-check-native` runs, reachable from the binary alone. That is all someone who installed this as an editor plugin has. **Exits 0 even when it finds problems**, because "no SDK found" is the ordinary state on a fresh install rather than a failure; severity is in the text. |
-| `-doctor-launch` | off | With `-doctor`, also start the Simulator and see whether it stays up. Off by default because it puts a window on your desktop, and nothing supervises a Simulator once started. |
-| `-print-config <client>` | off | Prints the MCP config block for `opencode`, `claude` or `cursor` and exits. For clients that cannot install this themselves. OpenCode has plugins, but its v1 plugin API has no config or MCP hook, so its config is written by hand. The command it emits is this binary's own resolved path, so the block works wherever the binary already is. |
-| `-version` | off | Prints the version and exits. A binary built by `make go-build` reports `dev`, which is true of it. Only a release build is stamped, from the version in `plugin/plugin.json`. Worth asking first when a release binary behaves unexpectedly, since a cached one can outlive the version that fetched it. |
-| `-http <addr>` | unset (stdio) | Serves MCP over Streamable HTTP on a loopback address instead of stdio. It exists because contract-testing tools speak HTTP and not stdio. Specmatic's MCP auto-test accepts only `STREAMABLE_HTTP`. MCP clients use stdio; leave this alone unless you are running `make mcp-auto-test` or something like it. Loopback addresses only, and that is enforced rather than advised: this server builds code and launches processes on request and has no authentication, so `0.0.0.0` is refused with a message saying why. |
+| `-daemon` | off | Runs as the persistent block daemon listening on the local IPC socket. Auto-started by MCP and CLI clients when none is running. |
+| `-daemon-idle <dur>` | `0` | With `-daemon`, exits after this duration with zero clients and zero blocks. Auto-started daemons use `10s`. |
+| `-event-mode <mode>` | `ack` | With `-daemon`, sets inbound `block.event` delivery to `ack` (wait for harness response) or `queued` (FIFO queue with drain before reads). |
+| `-cache-clean` | off | Prunes staged build cache entries older than seven days (from `meta.json`) and exits. |
+| `-cache-clean-all` | off | Removes all staged build cache entries and exits. |
+| `-doctor` | off | Checks the environment and prints a report, then exits: the resolved SDK and every candidate considered, whether the Simulator's shared libraries resolve, what `pdc --version` says, where a game's data directory would be looked for, and on macOS whether the Simulator appears never to have run. Exits 0 even when it finds problems; severity is in the text. |
+| `-doctor-launch` | off | With `-doctor`, also starts the Simulator and checks whether it stays up. Off by default because it opens a window on your desktop. |
+| `-print-config <client>` | off | Prints the MCP config block for `opencode`, `claude`, or `cursor` and exits. |
+| `-version` | off | Prints the version and exits. |
+| `-http <addr>` | unset (stdio) | Serves MCP over Streamable HTTP on a loopback address instead of stdio, for contract-testing tools. Loopback addresses only. |
 
 ### Environment variables
 
-Native mode first, since none of it is required and that is easy to miss:
+Native mode first, since none of it is required:
 
 | Variable | Default | Applies to |
 |---|---|---|
-| `PLAYDATE_SDK_PATH` | detected | Both modes. The container sets it; natively it is optional, since detection also reads `SDKRoot` from `~/.Playdate/config` and then the default install location. Set it for an SDK somewhere unusual. |
-| `OPEN_CRANK_SIMULATOR_BIN` | detected | Native. Overrides the Simulator executable outright. The escape hatch if the macOS `.app` name is ever wrong. |
-| `OPEN_CRANK_DATA_ROOT` | detected | Native. Overrides the *parent* of the per-game data directory, for a Simulator that sandboxes somewhere none of the candidates name. |
-| `OPEN_CRANK_SDK_CONTRACT` | unset | Opts the contract tests in. They skip without it, which is what keeps them from failing on a host that has an SDK but no display. |
+| `PLAYDATE_SDK_PATH` | detected | Both modes. Overrides SDK detection. |
+| `OPEN_CRANK_SOCKET` | platform default | Both modes. Overrides the daemon Unix socket path. |
+| `OPEN_CRANK_CACHE_DIR` | `~/.cache/open-crank` | Both modes. Overrides the staged build cache root. |
+| `OPEN_CRANK_SIMULATOR_BIN` | detected | Native. Overrides the Simulator executable outright. |
+| `OPEN_CRANK_DATA_ROOT` | detected | Native. Overrides the parent of the per-game data directory. |
+| `OPEN_CRANK_SDK_CONTRACT` | unset | Opts the SDK contract tests in. |
 
 Container mode:
 

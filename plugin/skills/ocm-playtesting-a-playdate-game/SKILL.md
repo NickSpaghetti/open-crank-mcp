@@ -1,74 +1,59 @@
 ---
 name: ocm-playtesting-a-playdate-game
-description: How to drive a Playdate game through the open-crank-mcp tools - the look/read/act/check loop, which input verb matches which intention, and how to tell that an input actually reached the game rather than merely reaching the harness. Use when playtesting, debugging or exploring a Playdate game in the Simulator.
+description: How to drive a Playdate game through open-crank-mcp block tools, including the look/read/act/check loop, inbound block_event types, and how to confirm an input reached the game. Use when playtesting, debugging, or exploring a Playdate game in the Simulator.
 ---
 
 # Playtesting a Playdate game
 
-Tools are named bare here (`press_button`, `get_screenshot`). Your client may
-namespace them; use whatever form it shows you.
+Tools are named bare here, such as `block_event` and `get_screenshot`. Your client may add a namespace prefix. Use whatever name your client exposes.
+
+Every block-scoped tool accepts an optional `block_id`. Omit `block_id` when only one Simulator block is running. Pass `block_id` explicitly when multiple blocks are active.
 
 ## The loop
 
-1. **Look** — `get_screenshot` for the frame, `list_entities` for where sprites are.
-2. **Read** — `get_game_state` for what the game thinks is happening.
-3. **Act** — `press_button`, `hold_button`/`release_button`, or `set_crank`.
-4. **Check** — `get_game_state` again, and `get_game_logs` if something looked wrong.
+1. Look. Call `get_screenshot` for the current frame and `list_entities` for sprite positions.
+2. Read. Call `get_game_state` for the game's internal state.
+3. Act. Call `block_event` with `type: "button"`, `type: "crank"`, or `type: "input_reset"`.
+4. Check. Call `get_game_state` again, and call `get_game_logs` if something looked wrong.
 
-Step 2 decides whether any of this works. Without a registered state function
-`get_game_state` returns nothing and you are reading pixels and guessing. If that
-is the situation, say so rather than working around it — the fix is a few lines
-in the game, and it is the single highest-value thing its author can add.
+Step 2 determines how reliable the loop is. Without a state function, `get_game_state` returns nothing and you have to infer state from pixels. In a Lua game, defining a global `_playdate_mcp_state()` function exposes JSON state with zero imports. Say when state is missing rather than guessing.
 
-## Pick the verb that matches the intention
+## Inbound input events (`block_event`)
 
-| Tool | What it does | Use it for |
-|---|---|---|
-| `press_button` | taps and releases | menus, confirming, firing once |
-| `hold_button` | stays down until released | walking, steering, charging |
-| `release_button` | lets go | ending a hold |
-| `set_crank` | holds an angle until replaced | a crank is a position, not an event |
-| `reset_input` | drops every override | handing the game back |
+All input goes through one ordered tool, `block_event`.
 
-`press_button` with a `duration_ms` holds and releases on its own, which covers
-most short holds. Reach for `hold_button` when the hold has to outlast the call —
-steering while you take a screenshot, read state, and steer again. It stays down
-until `release_button` or `reset_input`, so pair it with one.
+| `type` | Fields | What it does | Use it for |
+|---|---|---|---|
+| `button` | `button`, `action: "press"`, optional `duration_ms` | Taps and releases (100ms default) | Menus, confirming, firing once |
+| `button` | `button`, `action: "hold"` | Stays down until released (`duration_ms` ignored) | Walking, steering, charging |
+| `button` | `button`, `action: "release"`, optional `duration_ms` | Forces the button up briefly, then returns control | Ending a hold |
+| `crank` | `angle`, `delta`, `dock`, optional `duration_ms` | Overrides crank position and dock state | Aiming, turning, crank mechanics |
+| `input_reset` | none | Drops every active button and crank override | Handing the game back |
 
-`set_crank` with no duration stays put until the next `set_crank`. `reset_input`
-is the only way to let go of a crank set that way.
+`button` with `action: "press"` and a `duration_ms` holds for that duration and releases on its own. Use `action: "hold"` when a button must stay down across multiple tool calls, such as walking while taking screenshots. Pair every hold with `action: "release"` or `type: "input_reset"`.
 
-## Two things that will mislead you
+`crank` with no `duration_ms` holds its angle indefinitely. Call `block_event` with `type: "input_reset"` to release a held crank.
 
-**A successful tool result means the harness received the command. It does not
-mean the game reacted.** The reliable check is a counter in the game's state
-function, incremented in the button callback, read before and after. Without one,
-a C game that never rewired its input calls looks exactly like a game that chose
-to ignore the press.
+## Two traps that mislead agents
 
-**The Simulator reports the crank docked at rest.** A game that only reads the
-crank while undocked will ignore an angle you set. Pass `crank_dock: "undocked"`
-when that matters.
+A successful `block_event` means the in-game bridge received the command. It does not prove the game reacted. The reliable check is a counter or value in the game's state function read before and after the input.
 
-## The two log tools are not interchangeable
+PlaydateSimulator reports the crank as docked at rest. A game that ignores the crank while docked will ignore an `angle` unless you also pass `dock: "undocked"`.
 
-- `get_logs` is the Simulator process's own stdout and stderr: GTK warnings,
-  startup messages, why it died.
-- `get_game_logs` is a Lua game's `print()` output and tracebacks, written to
-  disk per entry. Not applicable to C games.
+## The two log tools
 
-Reach for `get_game_logs` when the game misbehaved, `get_logs` when the Simulator
-did.
+- `get_logs` returns the Simulator process stdout and stderr, including GTK warnings and startup failures.
+- `get_game_logs` returns a Lua game's `print()` output and tracebacks captured to disk per entry. It does not apply to pure C games.
 
-## What this is bad at
+Use `get_game_logs` when the game misbehaved. Use `get_logs` when the Simulator process failed.
 
-Say so rather than producing a confident answer:
+## Limits of this workflow
 
-- **Anything on a timer.** You act between frames, not on them, and cannot
-  reliably hit a one-frame window.
-- **Feel.** Whether a jump is floaty or a crank is too sensitive needs a human.
-- **Visual regressions.** Screenshots are readable but nothing compares them
-  across runs, and the game animates.
+State these limits clearly instead of guessing.
+
+- Tight timing windows. Tool calls run between frames, not on exact frames, so you cannot reliably hit a single-frame window.
+- Game feel. Judging whether a jump feels floaty or crank sensitivity feels right requires a human player.
+- Visual regressions. Screenshots show the current frame, and nothing compares frames across runs automatically.
 
 ## Further reading
 

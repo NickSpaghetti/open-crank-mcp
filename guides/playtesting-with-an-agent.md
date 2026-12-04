@@ -1,116 +1,85 @@
 # Playtesting with an agent
 
-How to get useful work out of an agent driving your game.
+How to get reliable playtesting from an agent driving your game.
 
-The tools are only half of it. The other half is giving the agent something to
-read and telling it what you want tested.
+The tools are half of the setup. The other half is exposing clear game state and giving the agent a concrete goal.
 
 ## The loop
 
 An agent playtests by repeating four steps.
 
-1. **Look.** `get_screenshot` for the frame, `list_entities` for where sprites
-   are.
-2. **Read.** `get_game_state` for what the game thinks is happening.
-3. **Act.** `press_button`, `hold_button`/`release_button`, or `set_crank`.
-4. **Check.** `get_game_state` again, and `get_game_logs` if something went
-   wrong.
+1. Look. Call `get_screenshot` for the frame and `list_entities` for sprite positions.
+2. Read. Call `get_game_state` for the game's internal state.
+3. Act. Call `block_event` with `type: "button"`, `type: "crank"`, or `type: "input_reset"`.
+4. Check. Call `get_game_state` again, and call `get_game_logs` if something failed.
 
-Step 2 is the one that decides whether any of this works. Without a registered
-state function the agent is reading pixels and guessing. See
-[exposing-game-state.md](exposing-game-state.md).
+Step 2 determines how accurate the agent is. Without a state function, the agent reads pixels and guesses. See [exposing-game-state.md](exposing-game-state.md).
 
-## Input: tap, hold, let go
+## Input events
 
-Pick the verb that matches what a player would do.
+Every input goes through `block_event` in FIFO order.
 
-| Tool | What it does | Use it for |
-|---|---|---|
-| `press_button` | taps and releases | Menus, confirming, firing once |
-| `hold_button` | stays down until released | Walking, steering, charging a shot |
-| `release_button` | forces the button up briefly, then hands it back to real input | Ending a hold |
-| `set_crank` | holds the angle until replaced | A crank is a position; a real one stays where you left it |
-| `reset_input` | drops every override at once | Handing the game back, and the only way to release a held crank |
+| `type` | Fields | What it does | Use it for |
+|---|---|---|---|
+| `button` | `button`, `action: "press"`, optional `duration_ms` | Taps and releases (100ms default) | Menus, confirming, firing once |
+| `button` | `button`, `action: "hold"` | Stays down until released (`duration_ms` ignored) | Walking, steering, charging a shot |
+| `button` | `button`, `action: "release"`, optional `duration_ms` | Forces the button up briefly, then returns control | Ending a hold |
+| `crank` | `angle`, `delta`, `dock`, optional `duration_ms` | Holds the crank angle until replaced or reset | Aiming and crank mechanics |
+| `input_reset` | none | Drops every active button and crank override | Handing control back and releasing a held crank |
 
-`press_button` with a `duration_ms` holds for that long and then releases on its own,
-which covers most short holds. Reach for `hold_button` when the hold has to outlast the
-call. That is steering while you take a screenshot, reading state, and steering some
-more. It stays down until `release_button` or `reset_input`, so pair it with one.
+`button` with `action: "press"` and a `duration_ms` holds for that duration and releases on its own. Use `action: "hold"` when the hold must span several tool calls, such as walking while taking screenshots. Pair every hold with `action: "release"` or `type: "input_reset"`.
 
-`set_crank` with no duration stays put until the next `set_crank`. Pass a
-duration when you want it to lapse back to what the game would really read, or
-call `reset_input`.
+`crank` with no `duration_ms` holds its angle until another `crank` event or `input_reset` arrives.
 
-`crank_dock` defaults to leaving the dock alone, and the Simulator reports the
-crank **docked** at rest. A game that only reads
-the crank while undocked will ignore an angle you set. Pass
-`crank_dock: "undocked"` in that case.
+`dock` defaults to leaving the dock state unchanged, and PlaydateSimulator reports the crank docked at rest. If your game ignores the crank while docked, pass `dock: "undocked"`.
 
 ### Holding two buttons at once
 
-Nothing special needed: each button has its own override, so `hold_button left` followed
-by `press_button a` gives you both. Release them individually, or `reset_input` for all
-of them.
+Each button tracks its own override. Send `block_event` with `type: "button"`, `button: "left"`, `action: "hold"`, followed by `button: "a"`, `action: "press"`. Release each button separately or send `type: "input_reset"` to clear all overrides at once.
+
+### Delivery modes (`ack` and `queued`)
+
+By default, `block_event` runs in `ack` mode and waits for the in-game bridge to confirm delivery before returning. For high-rate UI or script bursts, you can switch the daemon to `queued` mode via `open-crank-mcp api call server.event_mode '{"mode":"queued"}'`. Read methods (`get_screenshot`, `get_game_state`, and `list_entities`) drain any queued inputs before reading so they never observe a stale pre-input frame.
 
 ## Verifying an input landed
 
-Reporting success means the command reached the harness. It does not mean the
-game reacted.
+A successful `block_event` confirms the in-game bridge received the command. It does not confirm the game reacted.
 
-The reliable check is a counter in your state function. Increment it in the
-button callback, then read the state before and after. The fixture games do
-exactly this with `a_down_count` and `a_up_count`.
+Add a counter in your state function that increments in the button callback, then read state before and after the input. The fixture games track `a_down_count` and `a_up_count` for this check.
 
-Without a counter, an unrewritten input call in a C game looks identical to a
-game that chose to ignore the press. See
-[troubleshooting.md](troubleshooting.md).
+Without a counter, an unrewritten input call in a C game looks identical to a game that ignored the press. See [troubleshooting.md](troubleshooting.md).
 
 ## Save data
 
-`read_save_data` and `write_save_data` reach the game's data directory, which
-makes save and load testable without playing to the point where a save happens.
+`read_save_data` and `write_save_data` access the running block's data directory so you can test save and load paths directly.
 
-- `read_save_data` with no `filename` lists what is there.
-- `write_save_data` puts a JSON value in place.
+- `read_save_data` with no `filename` lists available files.
+- `write_save_data` writes a JSON value to `filename`.
 
-Useful patterns:
+Common checks:
 
-- Write a late-game save, launch, and check the game restores it.
-- Write a deliberately malformed save and check the game survives it.
-- Play, read the save back, and confirm what was written matches the state.
-
-The Simulator has to be running, since the data directory is resolved at launch.
+- Write a late-game save, launch or restart the block, and confirm the game restores it.
+- Write a malformed save and confirm the game handles it without crashing.
+- Play a turn, read the save back, and verify the written fields match game state.
 
 ## Writing the prompt
 
-What you tell the agent matters more than the tool list. Say these explicitly.
+State these four things explicitly in your prompt.
 
-**Name the state fields.** An agent that knows `lives` and `level` exist will
-use them. One that has to discover them by calling `get_game_state` and reading
-JSON wastes turns.
+**Name the state fields.** An agent that knows `lives` and `level` exist uses them immediately instead of spending turns discovering JSON keys.
 
-**Say what a bug looks like.** "The score should never go down" is checkable.
-"Make sure it works" is not.
+**Define what a bug looks like.** "The score must never drop" is testable. "Make sure it works" is not.
 
-**Give it a stopping condition.** Turn count, a level reached, or a specific
-state. Otherwise it plays until it runs out of budget.
+**Give a stopping condition.** Pick a turn count, level, or target state so the agent stops on time.
 
-**Tell it to read logs on anything unexpected.** Agents tend to retry rather
-than diagnose. `get_game_logs` carries tracebacks from your update function and
-from the button callbacks the harness invokes.
+**Tell the agent to read logs on failure.** Call `get_game_logs` after unexpected behavior. It captures Lua `print()` output and tracebacks.
 
-A prompt that works:
+Example prompt:
 
-> Play until level 2 or 40 turns, whichever comes first. State has `score`,
-> `lives`, `level` and `phase`. After each input, check the state changed the way
-> you expected. If the score drops or lives go up, stop and read
-> `get_game_logs`. Report what you did and anything that looked wrong.
+> Play until level 2 or 40 turns, whichever comes first. State has `score`, `lives`, `level`, and `phase`. After each input, confirm the state changed as expected. If the score drops or lives increase, stop and call `get_game_logs`. Report what you did and anything that failed.
 
-## What it is bad at
+## What this is bad at
 
-- **Anything on a timer.** The agent acts between frames, not on them. It cannot
-  reliably test something with a one-frame window.
-- **Feel.** Whether a jump is floaty or the crank is too sensitive needs a human.
-- **Visual regressions.** Screenshots are readable but nothing compares them
-  across runs. The game animates, so a diff would fail for reasons unrelated to
-  your change.
+- **Single-frame timing.** The agent acts between frames, not on exact frames.
+- **Game feel.** Judging jump arcs or crank sensitivity needs a human player.
+- **Visual regressions.** Screenshots show the current frame, and animated scenes change every tick.

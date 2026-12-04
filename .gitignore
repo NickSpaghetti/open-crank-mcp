@@ -67,3 +67,6 @@ out/
 
 # Agent Beacon JSONL traces written by docker-compose.eval.yml.
 /.eval-traces/
+
+# Local block-architecture PRD working doc.
+/docs/PRD-BLOCK-ARCHITECTURE.md

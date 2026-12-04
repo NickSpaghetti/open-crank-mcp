@@ -11,35 +11,28 @@ hang and then fail.
 
 The harness is not answering. In order of likelihood:
 
-1. **The game was never set up.** Run `setup` against the project, rebuild, and
-   relaunch. Building and launching work without the harness, so this failure
-   arrives late.
+1. **The game was launched from a pre-built `.pdx` with no bridge.** Pass `source_dir` to `block_create` so the server stages and injects `mcp_harness.lua` or `mcp_harness.c` automatically.
 2. **The game crashed on startup.** Check `get_game_logs` for a traceback. A game
    that dies before its first frame never starts polling.
-3. **The build is stale.** `setup` patches source. If you did not rebuild after
-   it, the running `.pdx` is the old one.
+3. **A C project reported `manual_steps`.** Read `manual_steps` in the `block_create` or `build_game` response and wire the remaining hook.
 4. **Two Simulators are running.** See below.
 
 ## get_game_state returns nothing
 
 The tool succeeds and the state is empty.
 
-Your game has no registered state function, or it returns something that is not
-a JSON string. There is no default state. See
-[exposing-game-state.md](exposing-game-state.md), which lists the two ways this
-fails silently.
+Your game has no state function (`_playdate_mcp_state` in Lua, `mcp.registerState`, or `mcp_harness_register_state` in C), or the function threw an error. There is no default state. See
+[exposing-game-state.md](exposing-game-state.md).
 
-## press_button or set_crank does nothing, in a C game
+## block_event does nothing in a C game
 
 The tool reports success and the game does not react.
 
 C games read input through wrapper functions. `pd->system` is write-protected in
-the real Simulator, so an override can only take effect if your code calls
+the real Simulator, so an override only takes effect if the code calls
 `mcp_get_button_state` and friends instead of `pd->system->getButtonState`.
 
-`setup` rewrites those calls for you. When it cannot, it says so. Re-read the
-`manual_steps` in the `setup` response. An entry names the file, the line and
-the wrapper to use.
+Staged builds rewrite those calls automatically inside `~/.cache/open-crank/<projectName>/<hash>/src`. When the scanner cannot rewrite a call, `block_create` and `build_game` report it in `manual_steps` with the file, line, and wrapper to use.
 
 Two shapes it declines to rewrite: a receiver it cannot reach, like
 `api()->pd->system->getButtonState(...)`, and spacing it does not accept, like
@@ -47,25 +40,21 @@ Two shapes it declines to rewrite: a receiver it cannot reach, like
 
 ## get_game_logs is empty, or complains about game_logs.json
 
-The game's vendored harness copy is old and writes `game_logs.json` instead of
-`game_logs.jsonl`.
+The game has a stale manual copy of `mcp_harness.lua` inside its source tree that writes `game_logs.json` instead of `game_logs.jsonl`.
 
-Re-run `setup` and rebuild.
+Delete the manual copy so staged builds inject the current version, or refresh it via `open-crank-mcp api call project.setup`.
 
 ## get_status reports a harness_warning
 
-The harness answering is not the one this server ships. The harness is a copy in
-your game's source tree, so it drifts when the server updates.
+The game has a manual copy of `mcp_harness.lua` or `mcp_harness.c` inside its source tree that differs from this server's embedded copy.
 
-Re-run `setup` and rebuild.
+Delete the manual copy so staged builds inject the current version, or refresh it via `open-crank-mcp api call project.setup`.
 
 ## Two Simulators answer at once
 
 Responses look inconsistent. State does not match the screenshot.
 
-Nothing supervises a Simulator the agent launched. If a client disconnects
-without `stop_simulator`, it keeps running, and the next `launch_simulator`
-starts a second one alongside it. Both poll the same command file.
+The background daemon owns blocks across MCP disconnects, so reconnecting reattaches to the same running Simulator. Two Simulators can still collide if you launched one manually outside the daemon, or started two daemons on different sockets against the same bundle ID.
 
 ```
 pkill -9 -f 'bin/PlaydateSimulato[r]'                                        # native, Linux and macOS
@@ -78,7 +67,7 @@ line, including the shell running the `pkill`. Without it you kill your own
 shell instead, silently, and you conclude the Simulator was never running.
 
 `-9` is required. The Simulator ignores `SIGTERM`, which is why
-`stop_simulator` uses `SIGKILL` too. Natively, this also kills a Simulator you
+`block_close` uses `SIGKILL` too. Natively, this also kills a Simulator you
 started by hand.
 
 ## The Simulator will not start at all

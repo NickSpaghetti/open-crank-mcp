@@ -1,42 +1,33 @@
 # Exposing game state
 
-How to make `get_game_state` return something useful.
+How to make `get_game_state` return structured game data.
 
-`get_game_state` returns whatever your game hands it. There is no default. Until
-you register a state function it returns nothing, and an agent playtesting your
-game is working from screenshots alone.
+`get_game_state` returns whatever your game reports. Without a state function it returns nothing, and the agent works from screenshots alone.
 
-This is the highest-value thing you can do for an agent. A screenshot shows a
-sprite moved. State tells it the score went up, the level changed, and three
-lives are left.
+A screenshot shows a sprite moved. State tells the agent that the score went up, the level changed, and three lives remain.
 
-## Lua
+## Lua (zero-import convention)
 
-Register a function that returns a JSON string.
+Define a global `_playdate_mcp_state()` function that returns a Lua table or a JSON string. No `import "mcp_harness"` is needed, so staged builds pick it up automatically and your production build ignores it.
 
 ```lua
-import "mcp_harness"
-
-mcp.registerState(function()
-    return json.encode({
+function _playdate_mcp_state()
+    return {
         score = game.score,
         lives = game.lives,
         level = game.level,
         paused = game.paused,
-    })
-end)
+    }
+end
 ```
 
-`json.encode` is from the SDK's own `json` library. The harness calls your
-function on every `get_game_state`, decodes the string, and puts the result in
-the response.
+If you have explicitly wired `mcp_harness.lua` into your project, `mcp.registerState(fn)` also works and takes precedence over `_playdate_mcp_state`. Both forms accept either a Lua table or a JSON string from `json.encode(...)`.
 
-A complete example lives at
-[`lua/test-fixture/Source/main.lua`](../lua/test-fixture/Source/main.lua).
+A complete example lives at [`lua/test-fixture/Source/main.lua`](../lua/test-fixture/Source/main.lua).
 
 ## C
 
-Register a function returning a `const char *`.
+Register a function returning a `const char *` when wiring `mcp_harness.h` into a C project.
 
 ```c
 static char state_buf[512];
@@ -53,80 +44,53 @@ static const char *report_state(void)
 mcp_harness_register_state(report_state);
 ```
 
-There is no JSON library in the C API, so you build the string yourself. Use
-`mcp_json_escape_string` from
-[`c-harness/mcp_harness.h`](../c-harness/mcp_harness.h) for any value that could
-contain a quote or a backslash.
+There is no JSON builder in the C API, so format the string directly. Use `mcp_json_escape_string` from [`c-harness/mcp_harness.h`](../c-harness/mcp_harness.h) for strings that may contain quotes or backslashes.
 
-A complete example lives at
-[`c-harness/test/fixture-game/src/main.c`](../c-harness/test/fixture-game/src/main.c).
+A complete example lives at [`c-harness/test/fixture-game/src/main.c`](../c-harness/test/fixture-game/src/main.c).
 
-## Two ways this fails
+## Common failure modes
 
-**Lua: return a string, not a table.** The harness runs `json.decode` on what
-you return. If that fails, or your function throws, `get_game_state` succeeds
-and returns nothing, with no error anywhere. Returning a table instead of
-`json.encode(table)` fails exactly this way.
+**Lua function throws or returns a non-table, non-JSON value.** If `_playdate_mcp_state` or `mcp.registerState` throws or returns an invalid JSON string, `get_game_state` succeeds and returns empty state. Check `get_game_logs` if state unexpectedly comes back empty.
 
-**C: invalid JSON, or more than 4095 bytes.** The harness copies your string
-into a 4096-byte buffer and embeds it in the response as-is. Anything longer is
-cut off mid string. Invalid JSON from either cause makes the whole response
-unreadable, so `get_game_state` waits out its 5 second timeout and then fails
-with a `parsing response` error. Keep the state small, which you want anyway.
+**C returns invalid JSON or exceeds 4095 bytes.** The C bridge copies the returned string into a 4096-byte buffer and embeds it verbatim. Longer strings truncate mid-JSON, which breaks response parsing and causes a 5-second timeout. Keep state payloads compact.
 
-## What to put in it
+## What to include
 
-Small and stable beats complete. An agent reads this on every step of a loop.
+Small, stable fields work best because an agent reads state on every loop iteration.
 
-Good candidates:
+Good fields:
 
-- score, lives, level, currency
-- game phase: menu, playing, paused, game over
-- whether the player can act right now
-- counts that should change when an input lands, like shots fired
+- score, lives, level, ammo, currency
+- game phase (`menu`, `playing`, `paused`, `game_over`)
+- whether the player can currently act
+- counters that increment when an input lands, such as shots fired
 
-Leave out anything an agent cannot act on. Frame counters, positions that change
-every tick, and anything already visible in a screenshot mostly add noise.
-
-Include a field that proves an input worked. The fixture games track button
-press counts for this reason. It turns "did my press register" from a guess into
-a check.
+Skip per-frame tick counters or noisy fields already visible in screenshots.
 
 ## list_entities covers sprites
 
-`list_entities` is separate and needs no registration. It reports sprites in the
-display list with position, bounds, tag, z-index and visibility.
+`list_entities` needs no registration. It returns sprites in the display list with position, bounds, tag, z-index, and visibility.
 
-The two are complementary. `list_entities` tells an agent where things are.
-Your state function tells it what they mean.
+`list_entities` tells the agent where sprites are. `get_game_state` tells the agent what game rules apply.
 
-The response carries a `complete` field, and it is not always true.
+The response includes a `complete` boolean.
 
-| Game | Backed by | Complete |
+| Game | Backed by | `complete` |
 |---|---|---|
-| Lua | `getAllSprites()` | yes |
-| C | `querySpritesInRect` over the screen | no |
+| Lua | `getAllSprites()` | `true` |
+| C | `querySpritesInRect` over the screen | `false` |
 
-The C API has no true "list every sprite" call. The harness approximates it by
-querying a screen-sized rect, which only finds sprites with a collide rect set.
-A purely decorative C sprite is missed. Check `complete` before treating the list
-as the whole picture.
+The Playdate C API has no call to list every sprite. The C bridge queries a screen-sized collision rect, which omits decorative sprites without a collide rect. Check `complete` before assuming the list includes every sprite.
 
 ## Checking your work
 
-Launch the game and ask for the state directly.
+Start a block with `block_create` and call `get_game_state`.
 
-```
-get_game_state
-```
+If it comes back empty or fails, check these items in order.
 
-If it comes back empty or errors, work through these in order:
+1. Does `get_status` report `running: true` and `harness_reachable: true`?
+2. Is `_playdate_mcp_state` defined as a global function in Lua, or `mcp_harness_register_state` called on `kEventInit` in C?
+3. In Lua, does the function return a table or valid `json.encode(...)` string without throwing?
+4. In C, is the returned string valid JSON under 4096 bytes?
 
-1. Is `setup` run and the harness imported or included?
-2. Does `get_status` report `harness_reachable: true`?
-3. Is your function registered before the first frame? In C that means on
-   `kEventInit`.
-4. Does it return a string? In Lua, `json.encode(...)`, not the table.
-5. In C, is the result valid JSON and under 4096 bytes?
-
-See [troubleshooting.md](troubleshooting.md) for the rest.
+See [troubleshooting.md](troubleshooting.md) for more diagnostics.

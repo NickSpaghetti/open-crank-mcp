@@ -27,13 +27,19 @@ the game's data directory. At 256KB it is renamed to `game_logs.1.jsonl` and a
 fresh one starts. `get_game_logs` reads both, oldest first. `tail -f` follows
 only the current one.
 
-`launch_simulator` returns the `bundle_id` and the `data_dir` it resolved, so
+`block_create` returns the `bundle_id` and the `data_dir` it resolved, so
 the agent can tell you the exact path.
 
-**Native mode**: the file is on your machine, normally at
+To watch live log and lifecycle events from a terminal without polling, run:
+
+```
+open-crank-mcp events --json
+```
+
+**Native mode.** The file is on your machine, normally at
 `<SDK>/Disk/Data/<bundle-id>/mcp/game_logs.jsonl`.
 
-**Container mode**: the `shared` profile bind-mounts the Simulator's Data
+**Container mode.** The `shared` profile bind-mounts the Simulator Data
 directory to `.shared-data/` in this repo, so the file is readable from the
 host while the game runs:
 
@@ -41,14 +47,10 @@ host while the game runs:
 tail -f .shared-data/<bundle-id>/mcp/game_logs.jsonl
 ```
 
-The `data_dir` that `launch_simulator` returns is the path inside the container.
+The `data_dir` that `block_create` returns is the path inside the container.
 
 ## An older harness copy
 
-The harness is a copy in your game's own source tree. A copy older than the
-JSONL format writes `game_logs.json` instead. `get_game_logs` fails with a
-message saying so, and `get_status` reports a `harness_warning` for any game
-whose harness differs from the one this server ships. Re-run `setup` to fix
-both.
+Staged builds inject the server's current `mcp_harness.lua` automatically and avoid version drift. If a game carries a manual copy inside its own source tree that predates JSONL logs, it writes `game_logs.json` instead. `get_game_logs` fails with a message naming that file, and `get_status` reports a `harness_warning`. Remove the manual copy so staged injection takes over, or refresh it via `open-crank-mcp api call project.setup`.
 
 [`docs/GOTCHAS.md`](../docs/GOTCHAS.md) has the detail behind all of this.

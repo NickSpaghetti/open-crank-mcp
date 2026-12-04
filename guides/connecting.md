@@ -28,7 +28,7 @@ mounted, so there is nothing per-project to configure. If your SDK is somewhere
 `make sdk-path` does not find, add `PLAYDATE_SDK_PATH` to the client's `env`.
 
 **Container, one per connection.** Starts Xvfb, runs the server over stdio inside
-the image, with your game bind-mounted so `build_game` and `launch_simulator` can
+the image, with your game bind-mounted so `block_create` and `build_game` can
 see it.
 
 ```

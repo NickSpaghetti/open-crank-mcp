@@ -1,33 +1,22 @@
 ---
 name: ocm-run-playtest
-description: Play a Playdate game in the Simulator toward a goal, checking after each input that the game actually changed, and report what happened. Run it when the user asks for a playtest, not to answer a question about the game - it drives the game for as long as the goal takes.
+description: Play a Playdate game in the Simulator toward a goal, checking after each input that the game actually changed, and report what happened. Run it when the user asks for a playtest, not to answer a question about the game.
 ---
 
 # Run a play test
 
-The goal and the stopping condition are whatever the user asked for. If they gave
-no stopping condition, pick one and say what you picked — turn count, a level reached, a
-state value — because without one this runs until it runs out of budget.
+Use the goal and stopping condition the user gave. If they gave no stopping condition, pick one and state it up front, such as a turn count, a level reached, or a state value.
 
-First `get_status`. If the Simulator is not running or the harness is not
-reachable, stop and say so; the setup skill is what fixes that.
+Call `block_list` or `get_status` first. If no Simulator block is running or `harness_reachable` is false, stop and say so. Use `block_create` with `source_dir` to start one.
 
-Then loop: `get_screenshot` and `get_game_state` to see where things are, one
-input, then `get_game_state` again to confirm it changed the way you expected.
+Loop until you hit the stopping condition. Call `get_screenshot` and `get_game_state` to inspect the current frame, send one `block_event`, then call `get_game_state` or `get_screenshot` again to confirm the game reacted.
 
-Three rules that make the report worth reading:
+Follow these rules so the report stays useful.
 
-- **Verify, do not assume.** A successful tool result means the harness got the
-  command, not that the game reacted. If the state did not change, say so instead
-  of pressing harder.
-- **Diagnose before retrying.** On anything unexpected, `get_game_logs` first —
-  it carries tracebacks from the update function and from the button callbacks
-  the harness invokes. Retrying a failing input three times produces no
-  information.
-- **Stop at the condition.** Then report: what you did, what the game did, and
-  anything that looked wrong, with the state values that show it.
+- Verify every change. A successful `block_event` means the in-game bridge received the input, not that the game reacted. If the state did not change, report that instead of retrying blindly.
+- Diagnose before retrying. On unexpected behavior, call `get_game_logs` first. It captures Lua `print()` output and tracebacks from the update function and button callbacks.
+- Stop at the condition. Report what you did, what the game did, and anything that looked wrong, with the state values that prove it.
 
-If you find a bug, give the shortest input sequence that reproduces it rather
-than the whole session.
+If you find a bug, report the shortest input sequence that reproduces it.
 
-Call `reset_input` when you finish, so nothing is left held.
+When you finish, call `block_event` with `type: "input_reset"` so no button or crank override stays active, or call `block_close` if the session is over.

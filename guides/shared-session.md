@@ -48,11 +48,11 @@ It already has Xvfb running and `DISPLAY` and `PLAYDATE_SDK_PATH` set:
 The same `args` work for OpenCode's `command` list and for
 `claude mcp add`. See [connecting.md](connecting.md).
 
-Once both are connected, an agent calling `launch_simulator` makes the
+Once both are connected, an agent calling `block_create` makes the
 game appear in the browser tab you already have open. Click or type into
 that window and your input drives the same live process alongside
-whatever the agent's `press_button`/`set_crank` calls are doing. Real
-input and harness overrides are two independent mechanisms feeding the
+whatever the agent's `block_event` calls are doing. Real
+input and bridge overrides are two independent mechanisms feeding the
 same running Simulator, so neither one blocks the other.
 
 ### Loading a game, and reloading on save
