@@ -25,17 +25,17 @@ need local source paths. So either harness is copied in, then called.
 3. The harness captures `print()` output and uncaught-error tracebacks into
    `mcp/game_logs.jsonl`. Read them with `get_game_logs`. See
    [reading-the-logs.md](reading-the-logs.md).
-4. `press_button` synthesizes real button-down and button-up edges, so
-   `buttonJustPressed`, `buttonJustReleased` and the `AButtonDown`/`AButtonUp`
+4. `block_event` with `type: "button"` and `action: "press"` synthesizes real button-down and button-up edges, so
+   `buttonJustPressed`, `buttonJustReleased`, and the `AButtonDown`/`AButtonUp`
    style callbacks all fire. `AButtonHeld`/`BButtonHeld` are not synthesized.
-5. `hold_button` holds with no expiry and `release_button` ends it. A held button
+5. `block_event` with `type: "button"` and `action: "hold"` holds with no expiry and `action: "release"` ends it. A held button
    fires `AButtonDown` once going down and `AButtonUp` once on release, not once
-   per frame. `reset_input` drops every override and produces the same release
+   per frame. `block_event` with `type: "input_reset"` drops every override and produces the same release
    edges.
-6. `set_crank` with no `duration_ms` holds until another `set_crank` or
-   `reset_input`. Pass a duration to have it lapse back to the game's own
+6. `block_event` with `type: "crank"` and no `duration_ms` holds until another `crank` event or
+   `input_reset`. Pass a duration to have it lapse back to the game's own
    reading.
-7. `set_crank` only changes the docked state if you pass `crank_dock`
+7. `block_event` with `type: "crank"` only changes the docked state if you pass `dock`
    (`docked` or `undocked`). Omit it and `playdate.isCrankDocked()` reads what
    the game would really see, which in the Simulator at rest is docked.
 
@@ -94,8 +94,8 @@ insertion, it leaves the whole project untouched. In practice:
   `manual_steps` entry naming the file, the line and the wrapper to use. A
   receiver it cannot reach (`api()->pd->system->getButtonState(...)`) and
   spacing it does not accept (`pd -> system -> getCrankAngle()`) both land
-  there. Left alone, that call ignores `press_button` and `set_crank` while
-  `setup` reports success.
+  there. Left alone, that call ignores `block_event` while
+  `project.setup` reports success.
 - Only part of `CMakeLists.txt` can carry marker comments. The
   `include_directories(src)` line is a statement of its own, so it is wrapped in
   `# BEGIN MCP HARNESS` markers. The `src/mcp_harness.c` source entry cannot be,

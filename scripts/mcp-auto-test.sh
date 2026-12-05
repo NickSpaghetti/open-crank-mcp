@@ -11,12 +11,11 @@ REPORT_DIR="${MCP_AUTO_TEST_REPORT_DIR:-build/reports/specmatic}"
 SPECMATIC_IMAGE="${SPECMATIC_IMAGE:-specmatic/specmatic:latest}"
 
 # Auto-test calls each tool in isolation and can't launch a real .pdx first, so these
-# only ever see "simulator not running". internal/contracttest covers them.
-SKIP_NEEDS_SIMULATOR="launch_simulator,stop_simulator,restart_simulator,press_button,hold_button,release_button,reset_input,set_crank,get_screenshot,get_game_state,list_entities,get_logs,get_game_logs,read_save_data,write_save_data"
+# only ever see "no simulator blocks running" or "no SDK". internal/contracttest covers them.
+SKIP_NEEDS_SIMULATOR="block_create,block_close,block_describe,block_event,restart_simulator,get_screenshot,get_game_state,list_entities,get_logs,get_game_logs,read_save_data,write_save_data"
 # build_game needs cmake/pdc; sdk-contract-check covers it.
 SKIP_NEEDS_TOOLCHAIN="build_game"
-# get_status takes no arguments, so Specmatic's negative case sends {} and scores its
-# correct answer as a failure. internal/mcpcontract covers it.
+# get_status takes only an optional block_id and fails with no running blocks.
 SKIP_UNTESTABLE="get_status"
 
 # A denylist, so a new tool joins the run automatically and fails loudly if it needs skipping.
@@ -53,7 +52,7 @@ cat > "$DICT" <<EOF
 }
 EOF
 
-"$BIN" -http "127.0.0.1:${PORT}" &
+OPEN_CRANK_NO_DAEMON=1 "$BIN" -http "127.0.0.1:${PORT}" &
 SERVER_PID=$!
 # shellcheck disable=SC2317  # reached via the trap, not fallthrough
 cleanup() {

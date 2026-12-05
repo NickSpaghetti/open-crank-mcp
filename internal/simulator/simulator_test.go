@@ -172,3 +172,39 @@ func TestLaunchSucceedsWithoutStdbuf(t *testing.T) {
 		t.Fatal("Exited() = true immediately after Launch")
 	}
 }
+
+func TestSyncBufferLineHandlerAndCRLF(t *testing.T) {
+	var got []string
+	var buf syncBuffer
+	buf.SetLineHandler(func(line string) {
+		got = append(got, line)
+	})
+	_, _ = buf.Write([]byte("first\r\nsec"))
+	if !slices.Equal(got, []string{"first"}) {
+		t.Fatalf("after first write got %v, want [first]", got)
+	}
+	_, _ = buf.Write([]byte("ond\nthird\n\n"))
+	if !slices.Equal(got, []string{"first", "second", "third", ""}) {
+		t.Fatalf("got %v, want [first second third \"\"]", got)
+	}
+}
+
+func TestWaitDoneAndExitCode(t *testing.T) {
+	sim, err := Launch(testShell(t), "-c", "exit 7")
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	err1 := sim.Wait()
+	err2 := sim.Wait()
+	if err1 == nil || err2 == nil {
+		t.Fatalf("Wait() = %v, %v; want non-nil exit error", err1, err2)
+	}
+	select {
+	case <-sim.Done():
+	default:
+		t.Fatal("Done() channel not closed after Wait()")
+	}
+	if code := sim.ExitCode(); code != 7 {
+		t.Fatalf("ExitCode() = %d, want 7", code)
+	}
+}

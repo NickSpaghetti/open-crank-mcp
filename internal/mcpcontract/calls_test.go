@@ -8,8 +8,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// callTool sends arguments as JSON, exercising the SDK's marshal/validate layer that
-// internal/tools's direct handler tests skip.
 func callTool(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -32,123 +30,91 @@ func resultText(res *mcp.CallToolResult) string {
 	return b.String()
 }
 
-// TestRecoverableFailuresAreToolResults - calling a tool with no Simulator must return
-// an IsError result the model can act on, not a JSON-RPC error.
 func TestRecoverableFailuresAreToolResults(t *testing.T) {
 	session := connect(t)
 
-	// Every tool that needs a running Simulator, plus the two that need a resolved SDK.
+	// block_list succeeds with an empty list when no blocks are running.
+	listRes := callTool(t, session, "block_list", map[string]any{})
+	if listRes.IsError {
+		t.Fatalf("block_list returned error with no blocks running: %s", resultText(listRes))
+	}
+
+	// Tools that target a running block must return model-visible IsError results.
 	for _, tc := range []struct {
 		tool string
 		args map[string]any
 	}{
-		{"press_button", map[string]any{"button": "a"}},
-		{"hold_button", map[string]any{"button": "a"}},
-		{"release_button", map[string]any{"button": "a"}},
-		{"reset_input", map[string]any{}},
-		{"set_crank", map[string]any{"crank_angle": 90}},
+		{"block_describe", map[string]any{}},
+		{"block_close", map[string]any{}},
+		{"block_event", map[string]any{"type": "button", "button": "a", "action": "press"}},
+		{"block_event", map[string]any{"type": "crank", "angle": 90}},
+		{"block_event", map[string]any{"type": "input_reset"}},
+		{"get_status", map[string]any{}},
+		{"restart_simulator", map[string]any{}},
 		{"get_screenshot", map[string]any{}},
 		{"get_game_state", map[string]any{}},
 		{"list_entities", map[string]any{}},
 		{"get_logs", map[string]any{}},
 		{"get_game_logs", map[string]any{}},
-		{"stop_simulator", map[string]any{}},
-		{"restart_simulator", map[string]any{}},
 		{"read_save_data", map[string]any{}},
-		{"get_status", map[string]any{}},
+		{"write_save_data", map[string]any{"filename": "save.json", "data": map[string]any{"hp": 3}}},
+		{"block_create", map[string]any{"source_dir": "/tmp/nope"}},
+		{"build_game", map[string]any{"source_dir": "/tmp/nope"}},
 	} {
 		res := callTool(t, session, tc.tool, tc.args)
-		// get_status answering "nothing running" is a success.
-		if tc.tool == "get_status" {
-			if res.IsError {
-				t.Errorf("get_status reported an error with nothing running; it is the one "+
-					"tool whose job is to answer that question: %s", resultText(res))
-			}
-			continue
-		}
 		if !res.IsError {
-			t.Errorf("%s succeeded with no Simulator running, want a model-visible error", tc.tool)
+			t.Errorf("%s succeeded with no block/SDK, want a model-visible error", tc.tool)
 			continue
 		}
 		if resultText(res) == "" {
-			t.Errorf("%s returned an error result with no text; the message is the only thing "+
-				"telling the agent what to do about it", tc.tool)
+			t.Errorf("%s returned an error result with no text", tc.tool)
 		}
 	}
 }
 
-// TestUnknownButtonIsRejectedOverTheWire - neither harness rejects a bad button name,
-// so internal/tools must, for all three button tools.
-func TestUnknownButtonIsRejectedOverTheWire(t *testing.T) {
+func TestResourcesAreRegistered(t *testing.T) {
 	session := connect(t)
-	for _, tool := range []string{"press_button", "hold_button", "release_button"} {
-		res := callTool(t, session, tool, map[string]any{"button": "A"})
-		if !res.IsError {
-			t.Errorf("%s(button=A) succeeded, want an error naming the valid buttons", tool)
-			continue
-		}
-		// The message must list the valid names so the agent has something to try.
-		if msg := resultText(res); !strings.Contains(msg, "up") || !strings.Contains(msg, "right") {
-			t.Errorf("%s(button=A) said %q, want the valid button names in it", tool, msg)
+	res, err := session.ListResources(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("resources/list: %v", err)
+	}
+	found := map[string]bool{}
+	for _, r := range res.Resources {
+		found[r.URI] = true
+	}
+	for _, want := range []string{"playdate://blocks", "playdate://help"} {
+		if !found[want] {
+			t.Errorf("resource %q not registered (got %v)", want, found)
 		}
 	}
 }
 
-// TestUnknownDockModeIsRejectedOverTheWire - same, for set_crank's dock field, which
-// both harnesses treat a typo in as "unchanged".
-func TestUnknownDockModeIsRejectedOverTheWire(t *testing.T) {
-	res := callTool(t, connect(t), "set_crank", map[string]any{"crank_dock": "DOCKED"})
-	if !res.IsError {
-		t.Fatal("set_crank(crank_dock=DOCKED) succeeded, want an error naming the valid modes")
-	}
-	if msg := resultText(res); !strings.Contains(msg, "docked") || !strings.Contains(msg, "undocked") {
-		t.Errorf("set_crank(crank_dock=DOCKED) said %q, want the valid modes in it", msg)
-	}
-}
-
-// TestSchemaViolationsAreRejected - the SDK validates arguments against the input
-// schema before a handler runs, so handlers needn't.
 func TestSchemaViolationsAreRejected(t *testing.T) {
 	session := connect(t)
 
-	// A string where the schema says integer.
+	// Invalid enum value for button.
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name:      "press_button",
-		Arguments: map[string]any{"button": "a", "duration_ms": "quite a while"},
+		Name:      "block_event",
+		Arguments: map[string]any{"type": "button", "button": "A", "action": "press"},
 	})
 	if err == nil && (res == nil || !res.IsError) {
-		t.Error("press_button accepted a string duration_ms; the declared schema says integer")
+		t.Error("block_event accepted invalid button \"A\"")
 	}
 
-	// A tool that does not exist.
+	// String where integer is declared.
+	res, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "block_event",
+		Arguments: map[string]any{"type": "button", "button": "a", "action": "press", "duration_ms": "forever"},
+	})
+	if err == nil && (res == nil || !res.IsError) {
+		t.Error("block_event accepted string duration_ms")
+	}
+
+	// Unknown tool.
 	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name:      "press_buton",
-		Arguments: map[string]any{"button": "a"},
+		Name:      "block_evnt",
+		Arguments: map[string]any{},
 	}); err == nil {
-		t.Error("calling a tool that does not exist succeeded")
+		t.Error("calling nonexistent tool succeeded")
 	}
-}
-
-// TestHoldButtonTakesNoDuration - a duration_ms on hold_button would let a caller
-// write a hold that is secretly a tap.
-func TestHoldButtonTakesNoDuration(t *testing.T) {
-	for _, tool := range listTools(t) {
-		if tool.Name != "hold_button" {
-			continue
-		}
-		schema, ok := tool.InputSchema.(map[string]any)
-		if !ok {
-			t.Fatalf("hold_button inputSchema is %T, want an object", tool.InputSchema)
-		}
-		props, _ := schema["properties"].(map[string]any)
-		if _, present := props["duration_ms"]; present {
-			t.Error("hold_button declares duration_ms; a hold has no duration, and offering " +
-				"one invites a caller to write a hold that silently expires. Use press_button.")
-		}
-		if _, present := props["button"]; !present {
-			t.Error("hold_button does not declare button")
-		}
-		return
-	}
-	t.Fatal("hold_button is not registered")
 }

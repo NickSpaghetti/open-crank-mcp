@@ -1,10 +1,8 @@
 # Getting started
 
-Install to first playtest, using a game that ships with this repo.
+Install and run your first playtest using a game that ships with this repo.
 
-This uses native mode, which needs a Playdate SDK you installed yourself. It is
-the shorter path and the Simulator is a real window you can watch. See
-[container-mode.md](container-mode.md) if you would rather run in Docker.
+This guide uses native mode, which needs a local Playdate SDK install. Native mode opens a real Simulator window you can watch. See [container-mode.md](container-mode.md) if you want Docker instead.
 
 ## 1. Build the server
 
@@ -12,10 +10,7 @@ the shorter path and the Simulator is a real window you can watch. See
 make go-build
 ```
 
-That produces `./open-crank-mcp` in the repo root. That path is what your MCP
-client runs. A binary from the
-[releases page](https://github.com/NickSpaghetti/open-crank-mcp/releases) works
-the same way.
+That builds `./open-crank-mcp` in the repo root. Your MCP client runs that binary. A binary from the [releases page](https://github.com/NickSpaghetti/open-crank-mcp/releases) works the same way.
 
 ## 2. Check the SDK is found
 
@@ -23,14 +18,11 @@ the same way.
 make sdk-path
 ```
 
-It prints the SDK it resolved and which of the three sources found it. If it
-reports nothing, install the SDK or set `PLAYDATE_SDK_PATH`. Detection is silent
-when it succeeds, so this is worth running once up front.
+This prints the resolved SDK path and which source found it. If it prints nothing, install the Playdate SDK or set `PLAYDATE_SDK_PATH`. Detection prints nothing on success, so check once up front.
 
 ## 3. Make a copy of the example game
 
-The repo ships a small Lua fixture. Copy its `Source` somewhere writable. It
-has no harness yet, so `setup` has real work to do.
+The repo ships a small Lua fixture with no in-game bridge files. Copy its `Source` directory somewhere writable.
 
 ```
 mkdir -p /tmp/first-playtest
@@ -39,7 +31,7 @@ cp -r lua/test-fixture/Source /tmp/first-playtest/
 
 ## 4. Connect a client
 
-Point your client at the binary from step 1. For Claude Code, a `.mcp.json`:
+Point your client at the binary from step 1. For Claude Code, add `.mcp.json`:
 
 ```json
 {
@@ -51,84 +43,65 @@ Point your client at the binary from step 1. For Claude Code, a `.mcp.json`:
 }
 ```
 
-Native mode takes no arguments. See [connecting.md](connecting.md) for Cursor
-and OpenCode, which differ only in file shape.
+Native mode takes no arguments. See [connecting.md](connecting.md) for Cursor and OpenCode.
 
-Restart the client so it picks the server up.
+Restart the client so it loads the server. On first use, `open-crank-mcp` connects to its background daemon and starts one if none is listening.
 
-## 5. Wire the harness in
-
-```
-setup   source_dir=/tmp/first-playtest
-```
-
-It detects Lua, copies `mcp_harness.lua` into `Source/`, and adds
-`import "mcp_harness"` to `main.lua`. The response lists what it copied and
-patched.
-
-## 6. Build and launch
+## 5. Build and launch a block
 
 ```
-build_game        source_dir=/tmp/first-playtest
-launch_simulator  pdx_path=/tmp/first-playtest/first-playtest.pdx
+block_create  source_dir=/tmp/first-playtest
 ```
 
-`build_game` returns the `.pdx` path it produced, named after the directory.
-Pass that to `launch_simulator`. A Simulator window opens.
+`block_create` copies the project into `~/.cache/open-crank/first-playtest/<hash>/src`, injects `mcp_harness.lua` into the staged copy, builds the `.pdx`, and opens PlaydateSimulator. Your `/tmp/first-playtest` directory stays untouched.
 
-Check the harness is answering before going further:
+The response returns a `block_id`, `bundle_id`, and `data_dir`. Check that the in-game bridge answers before going further.
 
 ```
 get_status
 ```
 
-Want `running: true` and `harness_reachable: true`. If the harness is not
-reachable, see [troubleshooting.md](troubleshooting.md).
+Expect `running: true` and `harness_reachable: true`. If `harness_reachable` is false, see [troubleshooting.md](troubleshooting.md).
 
-## 7. Look at it
+## 6. Look at the screen
 
 ```
 get_screenshot
 ```
 
-Returns the current frame as a PNG, 400x240.
+Returns the current 400x240 frame as a PNG.
 
-## 8. Press a button and watch the state change
+## 7. Send input events and check state
 
 ```
 get_game_state
-press_button     button=a
+block_event  type=button  button=a  action=press
 get_game_state
 ```
 
-The fixture registers a state function that reports button state and two
-counters, `a_down_count` and `a_up_count`. The counters go up after the press.
-That shows the input reached the game, not just the server.
+The fixture exposes button state and two counters, `a_down_count` and `a_up_count`. Both counters rise after the press, which confirms the input reached the game.
 
-`press_button` with no `duration_ms` is a tap. It presses and releases. For a press that
-stays down across several calls, use `hold_button` and then `release_button`:
+`type: "button"` with `action: "press"` and no `duration_ms` sends a 100ms tap and releases on its own. For a press that stays down across multiple tool calls, send `action: "hold"` and then `action: "release"`.
 
 ```
-hold_button      button=right
+block_event  type=button  button=right  action=hold
 get_screenshot
-release_button   button=right
+block_event  type=button  button=right  action=release
 ```
 
-See [playtesting-with-an-agent.md](playtesting-with-an-agent.md) for when to reach for
-which, and for why the crank behaves differently again.
+See [playtesting-with-an-agent.md](playtesting-with-an-agent.md) for crank overrides and `input_reset`.
 
-## 9. Stop
+## 8. Close the block
 
 ```
-stop_simulator
+block_close
 ```
+
+`block_close` stops the Simulator and removes the block from the daemon.
 
 ## What to do next
 
-- Your own game gets the same treatment. `setup`, `build_game`,
-  `launch_simulator`.
-- `get_game_state` returns nothing for a game that has not registered a state
-  function. That is the single most useful thing to add, and
-  [exposing-game-state.md](exposing-game-state.md) covers it.
-- [playtesting-with-an-agent.md](playtesting-with-an-agent.md) covers the loop
-  an agent runs and what to put in a prompt.
+- Run `block_create` with `source_dir` on your own Lua, C, or hybrid game.
+- `get_game_state` returns nothing until the game exposes state. See [exposing-game-state.md](exposing-game-state.md) for the zero-import Lua convention and C registration.
+- See [playtesting-with-an-agent.md](playtesting-with-an-agent.md) for the playtest loop and prompt guidelines.
+- Run `./open-crank-mcp events --json` in a second terminal to watch live `seq`-ordered lifecycle and log events while an agent plays.

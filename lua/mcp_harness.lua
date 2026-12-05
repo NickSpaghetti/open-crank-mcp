@@ -436,11 +436,19 @@ function mcp.update()
             applyReset()
             resp.status = "ok"
         elseif t == "state" then
-            if stateFn then
-                local callOk, s = pcall(stateFn)
-                if callOk and s then
-                    local decodeOk, decoded = pcall(json.decode, s)
-                    if decodeOk then resp.state = decoded end
+            local fn = stateFn
+            if not fn and type(_G._playdate_mcp_state) == "function" then
+                fn = _G._playdate_mcp_state
+            end
+            if fn then
+                local callOk, s = pcall(fn)
+                if callOk and s ~= nil then
+                    if type(s) == "string" then
+                        local decodeOk, decoded = pcall(json.decode, s)
+                        if decodeOk then resp.state = decoded end
+                    elseif type(s) == "table" then
+                        resp.state = s
+                    end
                 end
             end
             resp.status = "ok"

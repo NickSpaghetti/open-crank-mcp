@@ -30,8 +30,9 @@ unleash:
     - "internal/doctor/gather.go"
     # Not compiled on Linux, where mutation testing runs.
     - "internal/doctor/libs_other.go"
-    # Startup glue that wires the MCP server together.
+    # Startup glue that wires the MCP server and CLI together.
     - "cmd/open-crank-mcp/main.go"
+    - "cmd/open-crank-mcp/cli.go"
     # Prints sdk.Paths.Describe and exits.
     - "cmd/sdk-path/main.go"
     # Docker orchestration, unreachable without a real daemon.
@@ -41,3 +42,11 @@ unleash:
     - "cmd/smoke-check/display_other.go"
     # Not compiled on Linux, where mutation testing runs.
     - "internal/simulator/proc_windows.go"
+    # Launches real Simulator / invokes stage.Build & harness IPC (verified by block_contract_test).
+    - "internal/block/manager.go"
+    # Unix socket listener, auto-start subprocess spawn, and NDJSON dispatch glue.
+    - "internal/daemon/server.go"
+    - "internal/daemon/client.go"
+    - "internal/daemon/socket.go"
+    # Thin MCP transport adapter over daemon.Client (verified by mcpcontract + block_adapter_test).
+    - "internal/tools/block_adapter.go"

@@ -49,6 +49,8 @@ func TestHandshakeSucceedsWithNoSDK(t *testing.T) {
 		"HOME=" + emptyHome,
 		"USERPROFILE=" + emptyHome, // windows' equivalent, for the cross-compiled case
 		"PATH=" + os.Getenv("PATH"),
+		// Avoid spawning a detached daemon holding open-crank-mcp.exe open during TempDir cleanup on Windows.
+		"OPEN_CRANK_NO_DAEMON=1",
 	}
 	if runtime.GOOS == "windows" {
 		// Windows child processes need their system and temp roots to start.

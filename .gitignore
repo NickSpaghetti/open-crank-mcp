@@ -64,3 +64,9 @@ out/
 /tests/browser/node_modules/
 /tests/browser/test-results/
 /tests/browser/playwright-report/
+
+# Agent Beacon JSONL traces written by docker-compose.eval.yml.
+/.eval-traces/
+
+# Local block-architecture PRD working doc.
+/docs/PRD-BLOCK-ARCHITECTURE.md
